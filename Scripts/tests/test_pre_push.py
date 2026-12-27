@@ -41,6 +41,27 @@ class PrePushTests(unittest.TestCase):
         self.assertIn(self.head, result.stdout)
         self.assertIn("native acceptance assessed separately", result.stdout)
 
+    def test_git_source_expressions_check_the_same_candidate(self):
+        bad = self.commit("trailing whitespace  \n")
+        for source in ("refs/heads/topic", "HEAD", bad, "HEAD~1", "HEAD@{2 days ago}"):
+            with self.subTest(source=source):
+                good = self.invoke(self.head, local=source)
+                self.assertEqual(good.returncode, 0, good.stderr)
+                self.assertNotEqual(self.invoke(bad, local=source).returncode, 0)
+
+    def test_push_to_local_remote_from_old_checkout_uses_installed_hook(self):
+        hook = self.root / ".git/hooks/pre-push"
+        hook.write_bytes(HOOK.read_bytes())
+        hook.chmod(0o755)
+        remote = self.root / "remote.git"
+        self.git("init", "--bare", "-q", str(remote))
+        self.git("checkout", "--detach", "-q", self.base)
+        self.git("update-ref", "refs/heads/feature", self.head)
+        for index, source in enumerate(("feature", "HEAD", self.head, "feature~1", "HEAD@{2 days ago}")):
+            with self.subTest(source=source):
+                output = self.git("push", "--porcelain", str(remote), f"{source}:refs/heads/test-{index}")
+                self.assertIn("[new branch]", output)
+
     def test_dirty_checkout_does_not_change_immutable_scope(self):
         (self.root / "note.txt").write_text("uncommitted  \n")
         self.assertEqual(self.invoke(self.head).returncode, 0)

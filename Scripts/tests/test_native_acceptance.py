@@ -6,7 +6,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[2] / "tools/native-ui/verify_native.py"
 SPEC = importlib.util.spec_from_file_location("native_acceptance", SCRIPT)
@@ -40,10 +40,10 @@ class NativeAcceptanceTests(unittest.TestCase):
         self.git("commit", "-qm", "fixture")
         return self.git("rev-parse", "HEAD")
 
-    def inspect(self, head, loader=None):
+    def inspect(self, head, loader=None, context=None):
         if loader is None:
             loader = lambda: self.fail("Unnecessary native gate load")
-        return gate.inspect(self.repo, self.authority, self.base, head, loader)
+        return gate.inspect(self.repo, self.authority, self.base, head, loader, context)
 
     def test_tooling_does_not_require_native_receipts(self):
         head = self.change("Scripts/pre-push", "hook")
@@ -71,41 +71,48 @@ class NativeAcceptanceTests(unittest.TestCase):
         self.assertEqual(report["status"], "outstanding")
         self.assertEqual(report["requirements"][0]["status"], "outstanding")
 
-    def receipt(self, source):
-        run = self.parent / "test-run"
+    def receipt(self, source, platform="mac", context=None):
+        device = {"mac": None, "iphone": "06578B78-4C93-4E78-9458-88A90310FA8F",
+                  "ipad": "2982EBB5-D695-4144-A3CC-AC38E480F319"}[platform]
+        run = self.parent / ("test-run-" + platform)
         run.mkdir()
         (run / "manifests").mkdir()
         (run / "raw").mkdir()
-        ledger = run / "manifests/host-ownership.json"
+        ledger = run / ("manifests/ownership.json" if device else "manifests/host-ownership.json")
         ledger.write_text(json.dumps(dict(candidate=source, cleanup="verified", outcome="passed",
                                          work=str(self.root / "removed"))))
         for name in ("one.png", "two.png"):
             (run / "raw" / name).write_bytes(name.encode())
-        def proof(path, candidate, device):
+        def proof(path, candidate, original_device):
             self.assertEqual(candidate, source)
-            self.assertIsNone(device)
-            owner = json.loads((path / "manifests/host-ownership.json").read_text())
+            self.assertEqual(original_device, device)
+            owner = json.loads((path / ledger.relative_to(run)).read_text())
             if owner["candidate"] != candidate:
                 raise ValueError("wrong candidate")
-            files = [path / "manifests/host-ownership.json", *sorted((path / "raw").glob("*.png"))]
+            files = [ledger, *sorted((path / "raw").glob("*.png"))]
             return {str(p.relative_to(self.parent)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
         key = lambda sha, platform, device: f"native-pass-{sha}-{platform}-{device or 'host'}"
-        marker = self.parent / (key(source, "mac", None) + "-fixture") / "manifests/run.json"
+        marker = self.parent / (key(source, platform, device) + "-fixture") / "manifests/run.json"
         marker.parent.mkdir(parents=True)
-        marker.write_text(json.dumps(dict(candidate=source, platform="mac", device=None,
-                                          project="MyRAM", status="passed", run=run.name,
-                                          hashes=proof(run, source, None))))
+        receipt = dict(candidate=source, platform=platform, device=device, project="MyRAM",
+                       status="passed", run=run.name, hashes=proof(run, source, device))
+        if context is not None:
+            receipt.update(schema_version=2, retention_state="sealed", context=context,
+                           hashes=gate.full_proof(run))
+        marker.write_text(json.dumps(receipt))
         return run, marker, lambda: dict(proof=proof, receipt_key=key)
 
     def test_exact_receipt_and_documentation_equivalent_reuse(self):
         source = self.change("MyRAM/Mac/MacNoteEditorView.swift", "editor")
-        _, marker, loader = self.receipt(source)
-        report = self.inspect(source, loader)
+        context = {"xcode": "fixture"}
+        lookup = lambda *_: context
+        _, marker, loader = self.receipt(source, context=context)
+        report = self.inspect(source, loader, lookup)
         self.assertEqual(report["status"], "passed")
         evidence = report["requirements"][0]["evidence"]
         self.assertEqual(evidence["receipt_sha256"], hashlib.sha256(marker.read_bytes()).hexdigest())
         head = self.change("docs/editor.md", "docs")
-        evidence = self.inspect(head, loader)["requirements"][0]["evidence"]
+        evidence = self.inspect(head, loader, lookup)["requirements"][0]["evidence"]
         self.assertEqual(evidence["source_candidate"], source)
         self.assertEqual(evidence["unchanged_input_exceptions"], ["docs/editor.md"])
 
@@ -127,57 +134,59 @@ class NativeAcceptanceTests(unittest.TestCase):
         image.symlink_to(outside)
         self.assertEqual(self.inspect(source, loader)["status"], "outstanding")
 
-    def native_module(self, loader):
-        module = loader()
-        module["has_receipt"] = Mock(side_effect=AssertionError("Legacy reuse policy"))
-        module["equivalent_parent"] = Mock(side_effect=AssertionError("Legacy parent policy"))
-        executed = Mock()
+    def test_platform_reuse_ignores_other_platform_and_dispatch_only_changes(self):
+        source = self.change("MyRAM/Views/NoteEditorView.swift", "iOS")
+        context = {"runtime": "iOS fixture"}
+        run, marker, loader = self.receipt(source, "iphone", context)
+        original = marker.read_bytes()
+        head = self.change("MyRAM/Mac/MacNoteEditorView.swift", "Mac")
+        head = self.change("Scripts/verify.py", "ordinary dispatcher")
+        lookup = lambda *_: context
+        result = gate.receipt_for(self.repo, self.parent, head, "iphone", loader(), current_context=lookup)
+        self.assertEqual(result["source_candidate"], source)
+        self.assertEqual(marker.read_bytes(), original)
+        self.assertIsNone(gate.receipt_for(self.repo, self.parent, head, "ipad", loader(), current_context=lookup))
+        self.assertIsNone(gate.receipt_for(
+            self.repo, self.parent, head, "iphone", loader(), current_context=lambda *_: {"runtime": "changed"}))
+        (run / "raw/unindexed.log").write_text("new file")
+        self.assertIsNone(gate.receipt_for(self.repo, self.parent, head, "iphone", loader(), current_context=lookup))
 
-        def native_verify(project, head, platform, parent, device, env):
-            # The pinned producer first consults has_receipt, then traverses
-            # equivalent_parent, then executes if no reusable receipt exists.
-            if module["has_receipt"](project, head, platform, parent, device):
-                return
-            self.assertIsNone(module["equivalent_parent"](project, head))
-            executed(project, head, platform, parent, device, env)
+    def test_changed_shared_dependency_pin_stays_outstanding(self):
+        workflow = gate.WORKFLOW
+        configuration = "repository: benjamindrong/NearbySyncCore\nref: "
+        source = self.change(workflow, configuration + "a" * 40 + "\n")
+        same_pin = self.change(workflow, configuration + "a" * 40 + "\n# manual only")
+        self.assertTrue(gate.installed_differences(self.repo, source, same_pin, "mac")[1])
+        head = self.change(workflow, configuration + "b" * 40 + "\n")
+        self.assertFalse(gate.installed_differences(self.repo, source, head, "mac")[1])
+        self.assertEqual(self.inspect(head)["status"], "outstanding")
 
-        module["verify"] = native_verify
-        gate.bind_native_policy(module, self.repo)
-        return module, executed
-
-    def test_execution_and_review_reuse_the_same_documentation_receipt(self):
+    def test_legacy_pass_is_not_promoted_to_cross_commit_equivalence(self):
         source = self.change("MyRAM/Mac/MacNoteEditorView.swift", "editor")
         _, _, loader = self.receipt(source)
+        self.assertEqual(self.inspect(source, loader)["status"], "passed")
         head = self.change("docs/editor.md", "documentation")
-        module, executed = self.native_module(loader)
-        module["verify"]("MyRAM", head, "mac", self.parent, None, {})
-        executed.assert_not_called()
-        report = self.inspect(head, loader)
-        self.assertEqual(report["status"], "passed")
-        self.assertEqual(report["requirements"][0]["evidence"]["source_candidate"], source)
-
-    def test_legacy_dispatcher_exception_cannot_bypass_shared_policy(self):
-        source = self.change("MyRAM/Mac/MacNoteEditorView.swift", "editor")
-        _, _, loader = self.receipt(source)
-        head = self.change("Scripts/verify.py", "changed dispatcher contract")
-        module, executed = self.native_module(loader)
         self.assertEqual(self.inspect(head, loader)["status"], "outstanding")
-        with self.assertRaisesRegex(ValueError, "did not publish an admissible receipt"):
-            module["verify"]("MyRAM", head, "mac", self.parent, None, {})
-        executed.assert_called_once_with("MyRAM", head, "mac", self.parent, None, {})
 
-    def test_new_execution_must_publish_evidence_accepted_by_review(self):
+    def test_explicit_execution_records_context_without_copying_evidence(self):
         head = self.change("MyRAM/Mac/MacNoteEditorView.swift", "editor")
-        module, executed = self.native_module(lambda: {})
-        # No receipt exists yet, so no native proof callback is needed until
-        # the producer publishes one. Use the fixture producer as that seam.
-        def publish(*args):
-            _, _, loader = self.receipt(head)
-            module.update(loader())
-        executed.side_effect = publish
-        module["verify"]("MyRAM", head, "mac", self.parent, None, {})
-        executed.assert_called_once()
-        self.assertEqual(self.inspect(head, lambda: module)["status"], "passed")
+        run, marker, loader = self.receipt(head)
+        module = loader()
+        marker.unlink()
+        (run / "raw/test-tree.json").write_text("{}")
+        context = {"xcode": "fixture"}
+        module["execute"] = Mock(return_value=dict(run=run.name, device=None))
+        module["archive"] = Mock()
+        lookup = lambda *_: context
+        with patch.object(gate, "REPO", self.repo), patch.object(gate, "input_context", return_value=context):
+            gate.verify_platform(module, head, "mac", self.parent, None, {}, lookup, False)
+            gate.verify_platform(module, head, "mac", self.parent, None, {}, lookup, False)
+        module["execute"].assert_called_once()
+        module["archive"].assert_called_once()
+        result = self.inspect(head, lambda: module, lookup)["requirements"][0]["evidence"]
+        self.assertEqual(result["source_candidate"], head)
+        self.assertIn(run.name + "/raw/test-tree.json", result["artifact_hashes"])
+        self.assertEqual(len(list(self.parent.glob("*/raw"))), 1)
 
     def test_diverged_target_cannot_certify_merge(self):
         head = self.change("Scripts/pre-push", "hook")

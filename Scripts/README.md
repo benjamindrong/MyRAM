@@ -71,15 +71,35 @@ python3 Scripts/verify.py physical-sync             # Bidirectional application 
 
 Add or update ordinary `MyRAMUITests`, `MyRAMTests`, or `MyRAMMacTests` test cases for each task; no runner edits or per-ticket test scripts are needed. Xcode Test Navigator also continues to work normally.
 
-The runner verifies the clean `HEAD` commit and the repository-owned NearbySyncCore pin, preflights the locally installed Eclipse Temurin 17 (`java`, `jlink`, `jpackage`), creates **disposable sibling worktrees** from those exact commits, and applies the repository's `automated` Verification identity in that worktree only. The iOS automated-test app, storage, service name, and test bundles differ from production and other Verification campaigns. The runner resets only the disposable automated-test app on its chosen simulator, never production or any other test app. It automatically prefers an already booted iPhone simulator and never creates one; override with `--simulator UUID` or `MYRAM_SIMULATOR_ID=UUID`.
+The runner verifies the clean `HEAD` commit and the repository-owned NearbySyncCore pin, creates **disposable sibling worktrees** from those exact commits in temporary storage, and applies the repository's `automated` Verification identity in that worktree only. The iOS automated-test app, storage, service name, and test bundles differ from production and other Verification campaigns. The runner resets only the disposable automated-test app on its chosen simulator, never production or any other test app. It prefers an already booted iPhone simulator and shuts down a simulator only when the run booted it. Select an existing iPhone with `--simulator UUID` or `MYRAM_SIMULATOR_ID=UUID`.
 
-Focused selectors must name a test target and class (optionally a method). `--only` is accepted only with `ui`, `ios`, or `mac`. No test selector may silently pass with zero tests. The runner rejects uncommitted source/test changes, disallowed repository identity, missing pinned dependency, and overlapping test runs. Xcode result bundles and original execution logs are retained under the existing `<workspace>/Evidence/MyRAM/AutomatedVerification/<run-id>/raw/` authority; its root must already exist (including an approved external-storage redirect). A checkout outside the workspace (for example on external working storage) names that same existing directory with `--evidence-authority /absolute/path/Evidence`; any other path is refused. The single sealed, SHA-256-indexed HOME-48 V1 manifest is `manifests/run.json`, with source SHA, phase evidence, and the original files within each `.xcresult` bundle recorded without rewriting native captures. No parallel root `manifest.json` is generated. Temporary worktrees and DerivedData are removed. The `physical` suite builds and launches an isolated signed MYR371 Mac app and runs the dedicated native XCUITest on the sole available physical iOS device (or an explicitly pinned `MYRAM_PHYSICAL_IPHONE_ID` / `--iphone-udid`). It requires native iPhone XCTest evidence and actual Mac connected/disconnected/reconnected session events before PASS. Both production apps and their data remain untouched. macOS/iOS permission prompts still require genuine OS authorization; missing native evidence never passes. Other ticket-specific physical acceptance is not implied.
+Focused selectors must name a test target and class (optionally a method). `--only` is accepted only with `ui`, `ios`, or `mac`. No test selector may silently pass with zero tests. The runner rejects uncommitted source/test changes, disallowed repository identity, missing pinned dependency, and overlapping test runs. Xcode result bundles and original execution logs are retained under the existing `<workspace>/Evidence/MyRAM/AutomatedVerification/<run-id>/raw/` authority; the runner uses the canonical `/Users/Shared/Dev/Evidence` redirect to writable DevArchive from any checkout. The single sealed, SHA-256-indexed HOME-48 V1 manifest is `manifests/run.json`, with source SHA, phase evidence, and the original files within each `.xcresult` bundle recorded without rewriting native captures. No parallel root `manifest.json` is generated. Temporary worktrees and build products are retired after verification. Compatible Xcode caches, toolchains, SDKs and existing simulators stay available. The Xcode and Swift Package Manager test path does not require Java. The `physical` suite builds and launches an isolated signed MYR371 Mac app and runs the dedicated native XCUITest on the sole available physical iOS device (or an explicitly pinned `MYRAM_PHYSICAL_IPHONE_ID` / `--iphone-udid`). It requires native iPhone XCTest evidence and actual Mac connected/disconnected/reconnected session events before PASS. Both production apps and their data remain untouched. macOS/iOS permission prompts still require genuine OS authorization; missing native evidence never passes. Other ticket-specific physical acceptance is not implied.
 
 The `physical-sync` mode reuses the registered signed `myr227test` application-sync Test Host profile. It builds both exact-candidate apps, verifies their signatures and candidate identities, launches its own Mac process and runs a dedicated physical iPhone XCUITest. The Debug-only Mac scenario uses the ordinary native editor binding and AppKit text insertion, save and sync paths. Each run creates one uniquely named synthetic note, checks bidirectional title-only and title/body changes, zero pending durable work, and restart restoration on both devices. Existing Test Host notes and queues are preserved; the synthetic note is retained. Quit an already-running Mac MYR-227 Test Host before executing, keep the iPhone unlocked and authorize necessary system prompts. The existing physical-device pin and canonical evidence manifest apply. Manual visual comparison and zoom acceptance are not inferred from sync success.
 
 ## Feature-branch publication
 
-Install the reviewed, versioned `Scripts/pre-push` as the local Git pre-push hook (preserve any independently required hooks). The installed copy checks the immutable commits from Git's ref-update input, not the checked-out branch; it works when publishing an older feature branch that does not contain the native UI runner. It checks branch identity, fast-forward updates and the candidate diff, and never launches a device, simulator or desktop UI. The legacy `Scripts/verify.py ui --plan-push` entry point delegates to the same check. A successful push does not certify native acceptance or authorize merge/release. Run the existing native verification separately where required, preserve exact-candidate evidence and enforce outstanding acceptance at merge/release review. The local hook cannot enforce acceptance on GitHub-side merges.
+Install the reviewed, versioned `Scripts/pre-push` as the local Git pre-push hook (preserve any independently required hooks). The installed copy checks the immutable commits from Git's ref-update input, not the checked-out branch; it works when publishing an older feature branch that does not contain the native UI runner. It checks branch identity, fast-forward updates and the candidate diff, and never launches a device, simulator or desktop UI. The hook accepts branches, `HEAD`, raw SHAs and Git expressions, including expressions containing spaces. The legacy `Scripts/verify.py ui --plan-push` entry point delegates to the same check. A successful push does not certify native acceptance or authorize merge/release. Run the existing native verification separately where required, preserve exact-candidate evidence and enforce outstanding acceptance at merge/release review. The local hook cannot enforce acceptance on GitHub-side merges.
+
+The existing GitHub workflow is manual-only. Use local verification for development and draft PR review.
+
+Install the fixed copy from the reviewed candidate after inspecting `core.hooksPath`
+and the effective hook. Preserve unrelated hook behavior and save the original
+before replacing a recognized MyRAM hook. Use a standalone installed copy so
+switching to an older branch cannot restore its verification command.
+
+## Explicit installed-editor verification
+
+    python3 -B tools/native-ui/verify_native.py --plan
+    python3 -B tools/native-ui/verify_native.py
+    bash Scripts/run-mac-editor-verification.sh
+    bash Scripts/run-installed-editor-verification.sh EXISTING_SIMULATOR_UDID
+
+Ordinary Xcode builds and test commands, including the isolated
+`Scripts/verify.py` suites, run their selected build and test targets. The
+installed-editor dispatcher reports its scope and runs outstanding scenarios
+only when invoked explicitly. The individual runners remain available for
+deliberate execution and recovery.
 
 ## Merge/release installed-editor acceptance
 
@@ -90,19 +110,28 @@ a diverged PR head cannot certify an integrated merge:
 
     python3 Scripts/verify.py acceptance --base TARGET_SHA
 
-The command does not invoke Xcode, simulators, desktop automation, or a new
-permission grant. It seals the change selection, target, merge base, candidate,
-pinned native verifier, result, and any original receipt identity/artifact hashes
-in the existing AutomatedVerification evidence run. The explicit native runner
-uses the same versioned installed-editor path classification. Unclassified impact
-must be resolved in that contract during review; an installed-editor receipt is
-not sufficient evidence for a different behavior such as storage migration or
-packaging. No native receipt is required for classified tooling/documentation
-changes. Evidence reuse is restricted to identical inputs or the documented
-publication/documentation-only exceptions, and preserves the original SHA.
-The explicit native runner uses that same receipt validator and may not apply
-its former independent parent-reuse exceptions. Simulator selection applies
-when new platform evidence is needed, not to already-admissible receipts.
+The read-only check can query Xcode and existing simulator configuration for
+evidence reuse. It starts no UI session, simulator, or test. It seals the
+selection, target, candidate, and original receipt and artifact hashes under
+AutomatedVerification. Unclassified impact must be resolved in review.
+Installed-editor evidence covers its editor scenarios. Storage migration,
+release packaging, and other functionality need their own applicable evidence.
+
+The installed iPhone and iPad scenarios share app and hosted XCTest sources,
+and each family retains its own device/runtime evidence. Mac-only source,
+test, or runner changes do not invalidate iOS evidence. iOS-only changes do
+not invalidate Mac evidence. Shared or unclassified build and source inputs
+remain relevant to all applicable platforms. Ordinary XCUITest and
+documentation changes do not invalidate an installed-editor pass.
+
+Cross-commit reuse requires equivalent platform inputs, the pinned dependency,
+matching relevant host/Xcode and platform context, and intact originals. Java,
+Android settings, transient simulator boot state and unused PATH entries are
+irrelevant. New receipts hash the original raw and manifest files in place.
+Legacy receipts lack the environment context required for cross-commit reuse
+and remain eligible for their original candidate. The planner and acceptance
+check preserve the installed run and original candidate SHA.
+
 Missing, invalid, or stale required evidence blocks the review, never a feature
 push. Run the existing explicit native scenario only for applicable outstanding
 editor acceptance. This check complements, not replaces, ticket-specific native

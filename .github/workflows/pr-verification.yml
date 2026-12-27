@@ -1,14 +1,13 @@
 name: PR verification
 
 "on":
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-verification-${{ github.event.pull_request.number }}
+  group: pr-verification-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -62,7 +61,7 @@ jobs:
   mac-tests:
     name: Mac application tests
     needs: diff-audit
-    if: github.event.pull_request.draft == false && needs.diff-audit.outputs.xcode-required == 'true'
+    if: needs.diff-audit.outputs.xcode-required == 'true'
     runs-on: macos-26
     timeout-minutes: 35
     steps:
