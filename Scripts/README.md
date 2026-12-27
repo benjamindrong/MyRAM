@@ -99,7 +99,14 @@ Ordinary Xcode builds and test commands, including the isolated
 `Scripts/verify.py` suites, run their selected build and test targets. The
 installed-editor dispatcher reports its scope and runs outstanding scenarios
 only when invoked explicitly. The individual runners remain available for
-deliberate execution and recovery.
+deliberate execution and recovery. The dispatcher and ownership supervisors
+run from this MyRAM checkout. The supervisors retain the existing ownership
+ledgers and locks, including shared simulator reservation and recovery across
+projects. The Mac supervisor is the version from Runline
+`1b3c84b5ab7158ee23a3afd933d2279755205a46`. The simulator supervisor is from
+`360da4232160df41d5503798ce544226ace673bc` with the retirement helper resolved
+from this checkout. Other project profiles in that supervisor are retained
+for recovery of shared simulator owners.
 
 ## Merge/release installed-editor acceptance
 
@@ -124,8 +131,12 @@ not invalidate Mac evidence. Shared or unclassified build and source inputs
 remain relevant to all applicable platforms. Ordinary XCUITest and
 documentation changes do not invalidate an installed-editor pass.
 
-Cross-commit reuse requires equivalent platform inputs, the pinned dependency,
-matching relevant host/Xcode and platform context, and intact originals. Java,
+Every version 2 receipt requires valid recorded context and a matching current
+host/Xcode and platform context, including on the original commit. Cross-commit
+reuse also requires equivalent platform inputs, the pinned dependency, and
+intact originals. An explicit run can retain its native results when context
+is unavailable or changes during execution. Such a run produces no reusable
+receipt. Java,
 Android settings, transient simulator boot state and unused PATH entries are
 irrelevant. New receipts hash the original raw and manifest files in place.
 Legacy receipts lack the environment context required for cross-commit reuse

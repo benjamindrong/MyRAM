@@ -10,12 +10,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
-REVISION = "10dd1d32ba48b2e95b214297521397fc39f4fe14"
-SOURCE = REVISION + ":tools/native-ui/verify_native.py"
 REPO = Path(__file__).resolve().parents[2]
 PLATFORMS = ("mac", "iphone", "ipad")
-POLICY_VERSION = 2
+POLICY_VERSION = 3
 AUTHORITY = Path("/Users/Shared/Dev/Evidence")
+VOLUME = Path("/Volumes/DevArchive")
+ARCHIVE_UUID = "0A0B33E2-61C1-4767-8FA3-9124DF44B70B"
 IOS = ("iphone", "ipad")
 WORKFLOW = ".github/workflows/pr-verification.yml"
 # These paths affect publication/verification tooling, not installed editor
@@ -32,6 +32,13 @@ PUBLICATION = {WORKFLOW, "AGENTS.md", ".gitignore"}
 MAC_INPUTS = ("MyRAM/Mac/", "MyRAMMacTests/", "MyRAMMacWidget/", "Scripts/run-mac-editor-")
 IOS_INPUTS = ("MyRAM/iOS/", "MyRAM/Views/", "MyRAMTests/", "MyRAMWidget/", "Scripts/run-installed-")
 SCHEMES = "MyRAM.xcodeproj/xcshareddata/xcschemes/"
+OWNERSHIP_INPUTS = {
+    "Scripts/run-mac-editor-verification.sh": ("mac",),
+    "Scripts/native-host-ownership.py": ("mac",),
+    "Scripts/run-installed-editor-verification.sh": IOS,
+    "Scripts/native-simulator-ownership.py": IOS,
+    "Scripts/retire-verification-worktree.py": PLATFORMS,
+}
 
 
 def documentation(path):
@@ -42,19 +49,21 @@ def documentation(path):
 def classify(path):
     if documentation(path) or path in TOOLING or path in PUBLICATION:
         return (), "publication, verification tooling or documentation only"
+    if path in OWNERSHIP_INPUTS:
+        return (), "installed run ownership tooling; no editor scenario change"
     if path.startswith("MyRAMUITests/"):
         return (), "separate XCUITest suite; outside installed-editor verification"
     if path.startswith(("MyRAM/Mac/MacEditor", "MyRAM/Mac/MacMarkdownPreview")) or path in {
         "MyRAM/Mac/MacNoteEditorView.swift", "MyRAM/Mac/MacNoteViewZoom.swift",
         "MyRAM/Mac/MacTextViewRepresentable.swift",
-        "MyRAMMacTests/MacMarkdownPreviewIntegrationTests.swift", "Scripts/run-mac-editor-verification.sh",
+        "MyRAMMacTests/MacMarkdownPreviewIntegrationTests.swift",
         "Scripts/run-mac-editor-verification-worker.sh",
     }:
         return ("mac",), "installed native Mac editor scenario"
     if path.startswith("MyRAM/Views/Editor/") or path in {
         "MyRAM/Views/NoteDetailView.swift", "MyRAM/Views/NoteEditorView.swift",
         "MyRAMTests/MarkdownPreviewIntegrationTests.swift",
-        "Scripts/run-installed-editor-verification.sh", "Scripts/run-installed-session.sh",
+        "Scripts/run-installed-session.sh",
         "MyRAM.xcodeproj/xcshareddata/xcschemes/MyRAMInstalledEditor.xcscheme",
     }:
         return ("iphone", "ipad"), "installed iOS editor scenario"
@@ -69,6 +78,8 @@ def installed_inputs(path):
     """Return the installed-editor targets that can consume a tracked path."""
     if documentation(path) or path in TOOLING or path in PUBLICATION:
         return ()
+    if path in OWNERSHIP_INPUTS:
+        return OWNERSHIP_INPUTS[path]
     if path.startswith("MyRAMUITests/") or path == SCHEMES + "MyRAM.xcscheme":
         return ()
     if path.startswith(MAC_INPUTS) or path in {
@@ -140,11 +151,55 @@ def commit(repo, value):
     return oid(value) and git(repo, "cat-file", "-t", value).strip() == b"commit"
 
 
-def load_gate():
-    blob = subprocess.check_output(["git", "-C", "/Users/Shared/Dev/Runline", "show", SOURCE])
-    module = {"__name__": "native_gate"}
-    exec(compile(blob, SOURCE, "exec"), module)
-    return module
+def archive():
+    info = plistlib.loads(subprocess.check_output(["/usr/sbin/diskutil", "info", "-plist", str(VOLUME)]))
+    if (info["VolumeUUID"] != ARCHIVE_UUID or info["MountPoint"] != str(VOLUME)
+            or info["Internal"] or not info["Writable"]
+            or AUTHORITY.resolve(strict=True) != VOLUME / "Evidence" or not os.access(AUTHORITY, os.W_OK)):
+        raise ValueError("Canonical writable DevArchive unavailable")
+
+
+def simulator(platform, requested):
+    family = "iPhone" if platform == "iphone" else "iPad"
+    data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+    devices = [device for runtime, batch in data["devices"].items()
+               if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
+               for device in batch if device["deviceTypeIdentifier"].split(".")[-1].startswith(family)
+               and device["state"] in ("Shutdown", "Booted") and (not requested or device["udid"] == requested)]
+    if not devices:
+        raise ValueError(f"No compatible existing {family} simulator")
+    return min(devices, key=lambda device: (device["state"] != "Shutdown", device["udid"]))["udid"]
+
+
+def receipt_key(head, platform, device):
+    return f"native-pass-{head}-{platform}-{device or 'host'}"
+
+
+def execute(head, platform, parent, device, env):
+    script = ("Scripts/run-mac-editor-verification.sh" if platform == "mac"
+              else "Scripts/run-installed-editor-verification.sh")
+    command = ["bash", script, *([device] if device else [])]
+    print("NATIVE_UI_START", "MyRAM", head, platform, *command, flush=True)
+    with subprocess.Popen(command, cwd=REPO, env=env, stdout=subprocess.PIPE, text=True) as process:
+        runs = set()
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            if line.startswith(str(parent) + "/"):
+                path = Path(line.strip())
+                if path.parent == parent:
+                    runs.add(path)
+        if process.wait() != 0:
+            raise ValueError(f"{platform} native verification failed")
+    if len(runs) != 1:
+        raise ValueError("Missing or ambiguous native run")
+    run = runs.pop()
+    if run.is_symlink() or run.resolve(strict=True).parent != parent.resolve(strict=True):
+        raise ValueError("Unexpected native evidence path")
+    proof_files(run, head, device)
+    if (git(REPO, "status", "--porcelain", "--untracked-files=all")
+            or git(REPO, "rev-parse", "HEAD").decode().strip() != head):
+        raise ValueError("Candidate changed during native verification")
+    return run
 
 
 def canonical_file(path, root):
@@ -160,6 +215,21 @@ def digest(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             checksum.update(block)
         return checksum.hexdigest()
+
+
+def proof_files(run, head, device):
+    if (run / "manifests/retention.log").exists():
+        raise ValueError("Unexpected redirected evidence")
+    ledger = run / "manifests" / ("ownership.json" if device else "host-ownership.json")
+    images = sorted((run / "raw").rglob("*.png"))
+    if len(images) < 2 or not all(canonical_file(path, run.parent) for path in [ledger, *images]):
+        raise ValueError("Missing original ownership or image evidence")
+    owner = json.loads(ledger.read_bytes())
+    if (owner["candidate"] != head or owner["cleanup"] != "verified"
+            or owner["outcome"] not in ("pass", "passed") or os.path.lexists(owner["work"])
+            or (device and owner["device"] != device)):
+        raise ValueError("Unverified candidate or cleanup")
+    return [ledger, *images]
 
 
 def full_proof(run):
@@ -242,7 +312,22 @@ def input_context(platform, device, env):
         return None
 
 
-def receipt_for(repo, parent, head, platform, module, *, current_context=None, device=None):
+def valid_context(platform, context):
+    if not isinstance(context, dict):
+        return False
+    identities = ("os", "architecture", "xcode", "developer")
+    if platform in IOS:
+        identities += ("device_type", "runtime", "runtime_build", "sdk")
+    elif not isinstance(context.get("displays"), list) or not isinstance(context.get("signing"), list):
+        return False
+    return (all(isinstance(context.get(key), str) and context[key].strip() for key in identities)
+            and isinstance(context.get("preferences"), dict)
+            and isinstance(context.get("overrides"), dict)
+            and bool(context.get("tools"))
+            and isinstance(context["tools"], dict))
+
+
+def receipt_for(repo, parent, head, platform, *, current_context=None, device=None):
     if not parent.is_dir() or parent.is_symlink():
         return None
     for marker in sorted(parent.glob(f"native-pass-*-{platform}-*/manifests/run.json"), reverse=True):
@@ -262,9 +347,11 @@ def receipt_for(repo, parent, head, platform, module, *, current_context=None, d
             if device is not None and device != original_device:
                 continue
             version = receipt.get("schema_version", 1)
-            if version == 1 and source != head:
-                continue  # Legacy provenance has no recorded execution context.
-            if version not in (1, 2) or (version == 2 and receipt.get("retention_state") != "sealed"):
+            if type(version) is not int or version not in (1, 2):
+                continue
+            if version == 1 and (source != head or "context" in receipt):
+                continue  # The historical format has no execution context.
+            if version == 2 and receipt.get("retention_state") != "sealed":
                 continue
             if not commit(repo, source):
                 continue
@@ -273,10 +360,11 @@ def receipt_for(repo, parent, head, platform, module, *, current_context=None, d
                 continue
             if version == 2:
                 recorded = receipt.get("context")
-                if source != head or (current_context is not None and recorded is not None):
-                    if not recorded or current_context is None or current_context(platform, original_device) != recorded:
-                        continue
-            key = module["receipt_key"](source, platform, original_device)
+                if current_context is None or not valid_context(platform, recorded):
+                    continue
+                if current_context(platform, original_device) != recorded:
+                    continue
+            key = receipt_key(source, platform, original_device)
             if not marker.parent.parent.name.startswith(key + "-"):
                 continue
             name = receipt["run"]
@@ -285,14 +373,10 @@ def receipt_for(repo, parent, head, platform, module, *, current_context=None, d
             run = parent / name
             if not run.is_dir() or run.is_symlink() or run.resolve().parent != parent.resolve():
                 continue
-            if (run / "manifests/retention.log").exists():
-                continue
-            ledger = run / "manifests" / ("ownership.json" if original_device else "host-ownership.json")
-            images = sorted((run / "raw").rglob("*.png"))
-            if not all(canonical_file(p, parent) for p in [ledger, *images]):
-                continue
-            original = module["proof"](run, source, original_device)
-            if receipt["hashes"] != (full_proof(run) if version == 2 else original):
+            originals = proof_files(run, source, original_device)
+            hashes = (full_proof(run) if version == 2 else
+                      {str(path.relative_to(parent)): digest(path) for path in originals})
+            if receipt["hashes"] != hashes:
                 continue
             return dict(source_candidate=source, device=original_device, receipt=str(marker),
                         receipt_sha256=hashlib.sha256(raw).hexdigest(), run=name,
@@ -302,7 +386,7 @@ def receipt_for(repo, parent, head, platform, module, *, current_context=None, d
     return None
 
 
-def inspect(repo, authority, target, head, loader=load_gate, current_context=None):
+def inspect(repo, authority, target, head, current_context=None):
     if not commit(repo, target) or not commit(repo, head):
         raise ValueError("Use exact existing target and candidate commit SHAs")
     base = git(repo, "merge-base", target, head).decode().strip()
@@ -318,26 +402,26 @@ def inspect(repo, authority, target, head, loader=load_gate, current_context=Non
     parent = authority / "MyRAM" / "UI-Automation"
     if authority.name != "Evidence" or not authority.is_dir() or parent.parent.is_symlink():
         raise ValueError("Canonical Evidence authority required")
-    module = loader() if required else None
     requirements = []
     for platform in PLATFORMS:
         if platform not in required:
             requirements.append(dict(platform=platform, status="not_applicable",
                                      reason="no classified installed-editor impact"))
             continue
-        evidence = receipt_for(repo, parent, head, platform, module, current_context=current_context)
+        evidence = receipt_for(repo, parent, head, platform, current_context=current_context)
         requirements.append(dict(platform=platform, status="satisfied" if evidence else "outstanding",
                                  reason="candidate-bound installed-editor receipt",
                                  evidence=evidence))
     ready = not any(row["status"] == "outstanding" for row in rows + requirements)
     return dict(schema="myram.installed-editor-acceptance", version=POLICY_VERSION,
                 repository="benjamindrong/MyRAM-iOS", target=target, base=base, candidate=head,
-                verifier_revision=REVISION, selection=rows, requirements=requirements,
+                verifier_blob=git(repo, "hash-object", "--no-filters", str(Path(__file__).resolve())).decode().strip(),
+                selection=rows, requirements=requirements,
                 status="passed" if ready else "outstanding")
 
 
-def verify_platform(module, head, platform, parent, requested, env, current_context, plan):
-    found = receipt_for(REPO, parent, head, platform, module, current_context=current_context, device=requested)
+def verify_platform(head, platform, parent, requested, env, current_context, plan):
+    found = receipt_for(REPO, parent, head, platform, current_context=current_context, device=requested)
     if found:
         print("NATIVE_UI_VERIFIED", platform, head, "source=" + found["source_candidate"],
               found["receipt"], flush=True)
@@ -345,22 +429,23 @@ def verify_platform(module, head, platform, parent, requested, env, current_cont
     if plan:
         print("NATIVE_UI_OUTSTANDING", platform, head, flush=True)
         return
-    device = module["simulator"](platform, requested) if platform in IOS else None
+    device = simulator(platform, requested) if platform in IOS else None
     context = current_context(platform, device)
     started = datetime.now(timezone.utc).isoformat()
     reason = "no retained input-equivalent installed-editor pass"
     print("NATIVE_UI_REASON", platform, started, reason, flush=True)
-    result = module["execute"]("MyRAM", head, platform, parent, device, env)
+    run = execute(head, platform, parent, device, env)
     ended = datetime.now(timezone.utc).isoformat()
     print("NATIVE_UI_END", platform, ended, flush=True)
-    if context is not None and context != input_context(platform, device, env):
-        context = None
-    result.update(schema_version=2, retention_state="sealed", project="MyRAM",
+    if not valid_context(platform, context) or context != input_context(platform, device, env):
+        print("NATIVE_UI_NO_RECEIPT", platform, run, "execution context unavailable or changed", flush=True)
+        return
+    result = dict(schema_version=2, retention_state="sealed", project="MyRAM",
                   candidate=head, platform=platform, status="passed", context=context,
-                  started=started, ended=ended, reason=reason,
-                  hashes=full_proof(parent / result["run"]))
-    module["archive"]()
-    key = module["receipt_key"](head, platform, device)
+                  started=started, ended=ended, reason=reason, run=run.name, device=device,
+                  hashes=full_proof(run))
+    archive()
+    key = receipt_key(head, platform, device)
     manifests = parent / (key + "-" + os.urandom(8).hex()) / "manifests"
     manifests.mkdir(parents=True, mode=0o700)
     pending = manifests / "pending"
@@ -420,16 +505,16 @@ def run():
             print("NATIVE_UI_UNCLASSIFIED", row["path"], flush=True)
     if not platforms:
         return int(any(row["status"] == "outstanding" for row in rows))
-    module = load_gate()
-    module["archive"]()
+    archive()
     parent = AUTHORITY / "MyRAM" / "UI-Automation"
-    if parent.resolve(strict=True) != Path("/Volumes/DevArchive/Evidence/MyRAM/UI-Automation"):
+    if parent.resolve(strict=True) != VOLUME / "Evidence/MyRAM/UI-Automation":
         raise ValueError("Wrong installed-editor evidence parent")
-    env = module["environment"]("MyRAM", platforms)
+    env = os.environ.copy()
+    env.pop("MYRAM_INSTALLED_FOCUS", None)
     current_context = context_lookup(env)
     for platform in platforms:
         requested = args.simulator if platform == "iphone" else None
-        verify_platform(module, head, platform, parent, requested, env, current_context, args.plan)
+        verify_platform(head, platform, parent, requested, env, current_context, args.plan)
     return 0
 
 
