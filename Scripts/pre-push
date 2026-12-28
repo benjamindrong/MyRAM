@@ -10,8 +10,17 @@ valid_oid() {
     case "$1" in *[!0123456789abcdef]*) return 1 ;; esac
 }
 
-while read -r local_ref local_oid remote_ref remote_oid extra; do
-    [ -z "$extra" ] && valid_oid "$local_oid" && valid_oid "$remote_oid" || fail 'Invalid Git ref update'
+# The source expression may contain spaces (for example HEAD@{2 days ago}).
+# Parse Git's fixed suffix without resolving or imposing rules on the source.
+while IFS= read -r update || [ -n "$update" ]; do
+    remote_oid=${update##* }
+    prefix=${update% *}
+    remote_ref=${prefix##* }
+    prefix=${prefix% *}
+    local_oid=${prefix##* }
+    source=${prefix% *}
+    [ "$source" != "$prefix" ] && [ -n "$source" ] &&
+        valid_oid "$local_oid" && valid_oid "$remote_oid" || fail 'Invalid Git ref update'
     case "$remote_ref" in
         refs/heads/main) fail 'Publish implementation work on a feature branch' ;;
         refs/heads/*) ;;
@@ -19,11 +28,11 @@ while read -r local_ref local_oid remote_ref remote_oid extra; do
     esac
     git check-ref-format "$remote_ref" || fail 'Invalid remote branch'
     [ "$local_oid" != "$zero" ] || fail 'Branch deletion is not a publication check'
-    [ "$(git cat-file -t "$local_oid")" = commit ] || fail 'Pushed object must be a commit'
+    [ "$(git --no-replace-objects cat-file -t "$local_oid")" = commit ] || fail 'Pushed object must be a commit'
     if [ "$remote_oid" != "$zero" ]; then
-        git merge-base --is-ancestor "$remote_oid" "$local_oid" || fail 'Non-fast-forward update or missing remote commit; fetch first'
+        git --no-replace-objects merge-base --is-ancestor "$remote_oid" "$local_oid" || fail 'Non-fast-forward update or missing remote commit; fetch first'
     fi
-    base=$(git merge-base refs/remotes/origin/main "$local_oid") || fail 'Fetch origin/main before publication'
-    git diff --no-ext-diff --check "$base" "$local_oid" -- || fail 'Candidate diff check failed'
+    base=$(git --no-replace-objects merge-base refs/remotes/origin/main "$local_oid") || fail 'Fetch origin/main before publication'
+    git --no-replace-objects diff --no-ext-diff --check "$base" "$local_oid" -- || fail 'Candidate diff check failed'
     printf 'PRE_PUSH_PASS %s %s (native acceptance assessed separately)\n' "$remote_ref" "$local_oid"
 done

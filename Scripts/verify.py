@@ -105,23 +105,6 @@ def pinned_nearby_sha(ci: str) -> str:
     return matches[0]
 
 
-def preflight_temurin17(home: Path) -> Path:
-    root = home / ".gradle" / "jdks"
-    for candidate in sorted(root.glob("*/jdk-17*/Contents/Home")):
-        bins = [candidate / "bin" / n for n in ("java", "jlink", "jpackage")]
-        if not all(p.is_file() and os.access(p, os.X_OK) for p in bins):
-            continue
-        version = subprocess.run([str(bins[0]), "-version"], text=True, capture_output=True, check=False)
-        if version.returncode or not re.search(r'\bversion "17\.', version.stderr + version.stdout):
-            continue
-        if not re.search(r"Temurin|Eclipse Adoptium", version.stderr + version.stdout, re.I):
-            continue
-        if all(subprocess.run([str(binary), "--version"], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, check=False).returncode == 0 for binary in bins[1:]):
-            return candidate
-    raise VerificationError(f"Existing compatible Temurin JDK 17 (java, jlink, jpackage) not found under {root}; provisioning prohibited")
-
-
 def validate_only(suite: str, selectors: list[str]) -> None:
     require(not selectors or suite != "all", "--only requires exactly one suite: ui, ios, or mac")
     for selector in selectors:
@@ -157,6 +140,7 @@ def choose_simulator(devices_json: str, pinned: str | None) -> tuple[str, bool]:
                                        d["name"] != "iPhone 17 Pro",
                                        d["name"], d["udid"]))
         chosen = candidates[0]
+    require(chosen["state"] in ("Shutdown", "Booted"), "Simulator is in a transitional state")
     return chosen["udid"], chosen["state"] == "Booted"
 
 
@@ -491,8 +475,8 @@ def lock_resources(directory: Path, resources: list[str]):
 
 
 @contextlib.contextmanager
-def verification_scratch(workspace: Path):
-    scratch = Path(tempfile.mkdtemp(prefix=".myram-native-verify-", dir=workspace))
+def verification_scratch():
+    scratch = Path(tempfile.mkdtemp(prefix="myram-native-verify-"))
     try:
         yield scratch
     finally:
@@ -539,6 +523,7 @@ def xcode_phase(evidence: Evidence, root: Path, scratch: Path, suite: str,
                    "-scheme", "MyRAMMac" if suite == "mac" else "MyRAM",
                    "-configuration", "Debug", "-destination", destination,
                    "-parallel-testing-enabled", "NO", "-derivedDataPath", str(scratch / "DerivedData"),
+                   "-disableAutomaticPackageResolution", "-skipPackageUpdates",
                    "-resultBundlePath", str(result_path),
                    # The sandboxed macOS test host needs its signed entitlements at launch.
                    "CODE_SIGNING_ALLOWED=YES" if suite == "mac" else "CODE_SIGNING_ALLOWED=NO",
@@ -570,7 +555,8 @@ def xcode_release(evidence: Evidence, root: Path, scratch: Path, platform: str,
     evidence.run(f"{platform}-release", ["xcodebuild", "-project", "MyRAM.xcodeproj",
                  "-scheme", "MyRAM" if platform == "ios" else "MyRAMMac",
                  "-configuration", "Release", "-destination", destination,
-                 "-derivedDataPath", str(scratch / "ReleaseDerivedData"),
+                 "-derivedDataPath", str(scratch / "DerivedData"),
+                 "-disableAutomaticPackageResolution", "-skipPackageUpdates",
                  "CODE_SIGNING_ALLOWED=NO", "build"], cwd=root, env=env)
 
 
@@ -1016,19 +1002,27 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--simulator", metavar="EXISTING-UDID", help="Use this existing iPhone Simulator UUID")
     parser.add_argument("--iphone-udid", metavar="PHYSICAL-ID", help="Pin an eligible physical iOS device")
     parser.add_argument("--evidence-authority", metavar="ABSOLUTE-PATH",
-                        help="The workspace's existing canonical Evidence directory, when this checkout "
-                             "is not a direct child of that workspace (default: <checkout parent>/Evidence)")
+                        help="Canonical /Users/Shared/Dev/Evidence authority (also the default)")
     parser.add_argument("--base", metavar="TARGET-SHA", help="Exact merge/release target for acceptance review")
     parser.add_argument("--plan-push", action="store_true", help="Check exact pushed commits without launching native UI")
     return parser.parse_args(argv)
 
 
-def evidence_authority(repo: Path, explicit: str | None) -> Path:
-    """The one durable Evidence authority: an existing absolute directory named
-    Evidence. Nothing is created here, so a mistyped path cannot start another root."""
-    authority = Path(explicit) if explicit else repo.parent / "Evidence"
-    require(authority.is_absolute() and authority.name == "Evidence" and authority.is_dir(),
-            "Canonical workspace Evidence authority missing; refusing another root")
+EVIDENCE_AUTHORITY = Path("/Users/Shared/Dev/Evidence")
+ARCHIVE = Path("/Volumes/DevArchive")
+
+
+def evidence_authority(explicit: str | None) -> Path:
+    authority = EVIDENCE_AUTHORITY
+    require(explicit is None or Path(explicit) == authority,
+            "Use the canonical /Users/Shared/Dev/Evidence authority")
+    require(authority.is_dir() and authority.resolve() == ARCHIVE / "Evidence"
+            and os.access(authority, os.W_OK), "Canonical writable DevArchive evidence unavailable")
+    info = plistlib.loads(run_output("/usr/sbin/diskutil", "info", "-plist", str(ARCHIVE)).encode())
+    require(info.get("MountPoint") == str(ARCHIVE)
+            and info.get("VolumeUUID") == "0A0B33E2-61C1-4767-8FA3-9124DF44B70B"
+            and info.get("Internal") is False and info.get("Writable") is True,
+            "Canonical evidence must use the writable external DevArchive volume")
     return authority
 
 
@@ -1042,7 +1036,7 @@ def check_acceptance(repo: Path, args: argparse.Namespace) -> int:
     exact_repository(repo, REPOSITORY)
     sha = current_candidate(repo)
     nearby = pinned_nearby_sha((repo / ".github/workflows/pr-verification.yml").read_text(encoding="utf-8"))
-    authority = evidence_authority(repo, args.evidence_authority)
+    authority = evidence_authority(args.evidence_authority)
     evidence = Evidence(authority / "MyRAM" / "AutomatedVerification", sha, nearby, "acceptance")
     (evidence.raw / "execution.json").write_text(json.dumps(
         {"sha": sha, "nearby": nearby, "target": args.base,
@@ -1079,13 +1073,6 @@ def main(argv: list[str] | None = None) -> int:
         validate_only(args.suite, args.only)
     if args.plan_push:
         return subprocess.run(["sh", "Scripts/pre-push"], cwd=repo).returncode
-    if args.suite not in PHYSICAL_SUITES:
-        native = [sys.executable, "-B", "tools/native-ui/verify_native.py"]
-        if args.simulator:
-            native.extend(["--simulator", args.simulator])
-        code = subprocess.run(native, cwd=repo).returncode
-        if code:
-            return code
     evidence: Evidence | None = None
     status = "FAIL"
     reason = None
@@ -1099,19 +1086,17 @@ def main(argv: list[str] | None = None) -> int:
         ci_text = (repo / ".github/workflows/pr-verification.yml").read_text(encoding="utf-8")
         near_sha = pinned_nearby_sha(ci_text)
         run_output("git", "-C", str(nearby), "cat-file", "-e", f"{near_sha}^{{commit}}")
-        java_home = preflight_temurin17(Path.home())
         xcode_version = run_output("xcodebuild", "-version")
         run_output("xcrun", "--find", "xcresulttool")
-        print(f"candidate_sha={sha}\nnearby_sha={near_sha}\njava_home={java_home}\n{xcode_version}", flush=True)
+        print(f"candidate_sha={sha}\nnearby_sha={near_sha}\n{xcode_version}", flush=True)
         profile = (SYNC_PROFILE if args.suite in APPLICATION_SYNC_SUITES else
                    PHYSICAL_PROFILE if args.suite == "physical" else PROFILE)
         simid = None
-        booted = True
         if args.suite in ("ui", "ios", "all"):
-            simid, booted = choose_simulator(run_output("xcrun", "simctl", "list", "devices", "available", "--json"),
+            simid, _ = choose_simulator(run_output("xcrun", "simctl", "list", "devices", "available", "--json"),
                                              args.simulator or os.environ.get(SIMULATOR_ENV))
             print(f"simulator_udid={simid} (existing)", flush=True)
-        authority = evidence_authority(repo, args.evidence_authority)
+        authority = evidence_authority(args.evidence_authority)
         evidence = Evidence(authority / "MyRAM" / "AutomatedVerification", sha, near_sha, args.suite)
         (evidence.raw / "execution.json").write_text(json.dumps({"sha": sha, "nearby": near_sha,
                        "profile": profile, "simulator": simid, "xcode": xcode_version}, indent=2) + "\n", encoding="utf-8")
@@ -1119,7 +1104,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.suite in PHYSICAL_SUITES:
             resources.append("physical-iphone")
         with lock_resources(evidence.path.parent / ".locks", resources):
-            with verification_scratch(repo.parent) as scratch:
+            boot_owned = False
+            with verification_scratch() as scratch:
                 ios_worktree = scratch / "MyRAM-iOS"
                 nearby_worktree = scratch / "NearbySyncCore"
                 have_ios, have_nearby = False, False
@@ -1136,8 +1122,6 @@ def main(argv: list[str] | None = None) -> int:
                     require(run_output("git", "-C", str(nearby_worktree), "rev-parse", "HEAD") == near_sha,
                             "Sibling worktree SHA changed")
                     env = os.environ.copy()
-                    env["JAVA_HOME"] = str(java_home)
-                    env["PATH"] = f"{java_home / 'bin'}:{env.get('PATH', '')}"
                     profile_args = [sys.executable, "Scripts/configure-myram-verification.py",
                                     "--root", str(ios_worktree), "--profile", profile,
                                     "--manifest-output", str(evidence.raw / "isolation.json")]
@@ -1159,8 +1143,11 @@ def main(argv: list[str] | None = None) -> int:
                                 and isolated.get("application_identifiers", {}).get("verification_macos") == SYNC_MAC_ID)),
                             "Disposable Verification identity audit did not match exact candidate")
                     if simid is not None:
+                        _, booted = choose_simulator(run_output("xcrun", "simctl", "list", "devices", "available", "--json"),
+                                                     simid)
                         if not booted:
                             evidence.run("boot-existing-simulator", ["xcrun", "simctl", "boot", simid], env=env)
+                            boot_owned = True
                         evidence.run("simulator-ready", ["xcrun", "simctl", "bootstatus", simid, "-b"], env=env)
                     if args.suite in PHYSICAL_SUITES:
                         evidence.run("physical-device-discovery", [
@@ -1196,6 +1183,14 @@ def main(argv: list[str] | None = None) -> int:
                     require(current_candidate(repo) == sha, "Primary source state drifted during verification")
                 finally:
                     cleanup_failures = []
+                    if boot_owned:
+                        try:
+                            evidence.run("shutdown-owned-simulator", ["xcrun", "simctl", "shutdown", simid], env=env)
+                            _, still_booted = choose_simulator(
+                                run_output("xcrun", "simctl", "list", "devices", "available", "--json"), simid)
+                            require(not still_booted, "Owned simulator shutdown could not be verified")
+                        except (VerificationError, OSError) as error:
+                            cleanup_failures.append(str(error))
                     for exists, owner, path, expected in (
                         (have_nearby, nearby, nearby_worktree, ("", "")),
                         (have_ios, repo, ios_worktree, generated_state),

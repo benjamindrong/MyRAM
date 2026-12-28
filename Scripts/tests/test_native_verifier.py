@@ -186,22 +186,26 @@ class NativeVerifierTests(unittest.TestCase):
             self.assertFalse(worktree.exists())
             self.assertEqual((repo / "profile").read_text(), "original\n")
 
-    def test_evidence_authority_is_an_existing_absolute_evidence_directory(self):
+    def test_evidence_authority_requires_the_canonical_external_volume(self):
         with tempfile.TemporaryDirectory() as tmp:
-            workspace = Path(tmp)
-            (workspace / "Evidence").mkdir()
-            (workspace / "Other").mkdir()
-            repo = workspace / "MyRAM-iOS"
-            self.assertEqual(v.evidence_authority(repo, None), workspace / "Evidence")
-            external = Path(tmp) / "external" / "MyRAM-iOS"
-            self.assertEqual(v.evidence_authority(external, str(workspace / "Evidence")), workspace / "Evidence")
-            self.assertEqual(v.parse_args(["physical-pin-sync", "--evidence-authority", "/x/Evidence"])
-                             .evidence_authority, "/x/Evidence")
-            for rejected in ("Evidence", str(workspace / "Other"), str(workspace / "Missing" / "Evidence")):
+            root = Path(tmp).resolve()
+            archive = root / "DevArchive"
+            archive.mkdir()
+            (archive / "Evidence").mkdir()
+            authority = root / "Evidence"
+            authority.symlink_to(archive / "Evidence")
+            info = dict(MountPoint=str(archive), VolumeUUID="0A0B33E2-61C1-4767-8FA3-9124DF44B70B",
+                        Internal=False, Writable=True)
+            import plistlib
+            with patch.object(v, "EVIDENCE_AUTHORITY", authority), patch.object(v, "ARCHIVE", archive), \
+                    patch.object(v, "run_output", return_value=plistlib.dumps(info).decode()) as disk:
+                self.assertEqual(v.evidence_authority(None), authority)
+                self.assertEqual(v.evidence_authority(str(authority)), authority)
                 with self.assertRaises(v.VerificationError):
-                    v.evidence_authority(external, rejected)
-            with self.assertRaises(v.VerificationError):
-                v.evidence_authority(external, None)
+                    v.evidence_authority(str(archive / "Evidence"))
+                disk.return_value = plistlib.dumps(dict(info, Internal=True)).decode()
+                with self.assertRaises(v.VerificationError):
+                    v.evidence_authority(None)
 
     def test_default_mode_is_ui(self):
         self.assertEqual(v.parse_args([]).suite, "ui")
@@ -230,26 +234,20 @@ class NativeVerifierTests(unittest.TestCase):
         self.assertIn("-scheme " + name + " ", worker)
         self.assertIn(name + "_*.xctestrun", worker)
 
-    def test_ui_coverage_follows_installed_gate(self):
+    def test_ordinary_suites_do_not_run_installed_editor_dispatcher(self):
         self.assertEqual(v.xcode_suites("all"), ["mac", "ios", "ui"])
-        self.assertEqual(v.xcode_suites("ui"), ["ui"])
         self.assertEqual(v.xcode_suites("physical"), [])
         selector = "MyRAMUITests/MyRAMUITests/testNewNoteOpensWithoutAttachments"
-        for argv in ([], ["ui"], ["ui", "--only", selector], ["all"]):
+        for argv in ([], ["ui", "--only", selector], ["ios"], ["mac"], ["all"]):
             with self.subTest(argv=argv), patch.object(v.sys, "platform", "darwin"), \
-                    patch.object(v.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as gate, \
+                    patch.object(v.subprocess, "run") as process, \
                     patch.object(v, "exact_repository", side_effect=RuntimeError("Xcode preflight")):
                 with self.assertRaisesRegex(RuntimeError, "Xcode preflight"):
                     v.main(argv)
-                gate.assert_called_once()
-                self.assertIn("tools/native-ui/verify_native.py", gate.call_args.args[0])
-                self.assertNotIn("--only", gate.call_args.args[0])
+                process.assert_not_called()
 
-    def test_push_and_installed_failure_do_not_start_another_suite(self):
+    def test_push_does_not_start_another_suite(self):
         with patch.object(v, "exact_repository") as preflight, patch.object(v.subprocess, "run") as gate:
-            gate.return_value.returncode = 7
-            self.assertEqual(v.main(["ui"]), 7)
-            gate.reset_mock()
             gate.return_value.returncode = 0
             self.assertEqual(v.main(["ui", "--plan-push"]), 0)
             gate.assert_called_once()
@@ -309,7 +307,8 @@ class NativeVerifierTests(unittest.TestCase):
                 git("add", ".")
                 git("commit", "-qm", "candidate")
                 candidate = git("rev-parse", "HEAD")
-                with contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.redirect_stdout(io.StringIO()), \
+                        patch.object(v, "evidence_authority", return_value=authority):
                     self.assertEqual(v.check_acceptance(repo, args), expected_code)
                 runs = list((authority / "MyRAM/AutomatedVerification").glob(
                     "*" + candidate[:12] + "/manifests/run.json"))
