@@ -987,9 +987,29 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
     // Inspect actual keyboard occlusion rather than depending on a particular
     // notification being posted. When hidden, UIKit's guide occupies at most
     // the bottom safe-area inset; undocked iPad keyboards must also be tracked.
-    private func softwareKeyboardVisible(in window: UIWindow) -> Bool {
+    // The guide's own layoutFrame stays zero on a window with no constraints to
+    // it, so measure a view pinned to the guide.
+    private func addKeyboardTracker(to window: UIWindow) -> UIView {
+        let tracker = UIView()
+        tracker.isHidden = true
+        tracker.translatesAutoresizingMaskIntoConstraints = false
+        window.addSubview(tracker)
+        let guide = window.keyboardLayoutGuide
+        NSLayoutConstraint.activate([
+            tracker.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            tracker.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            tracker.topAnchor.constraint(equalTo: guide.topAnchor),
+            tracker.bottomAnchor.constraint(equalTo: guide.bottomAnchor)
+        ])
+        return tracker
+    }
+
+    // Returns nil until the guide has a real width, so an unmeasured keyboard
+    // can never satisfy a hidden or visible check.
+    private func softwareKeyboardVisible(_ tracker: UIView, in window: UIWindow) -> Bool? {
         window.layoutIfNeeded()
-        let frame = window.keyboardLayoutGuide.layoutFrame
+        let frame = tracker.frame
+        guard frame.width > 1 else { return nil }
         let usableBounds = window.bounds.inset(by: UIEdgeInsets(
             top: 0, left: 0, bottom: window.safeAreaInsets.bottom, right: 0
         ))
@@ -997,22 +1017,22 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         return !overlap.isNull && overlap.width > 1 && overlap.height > 1
     }
 
-    private func requireSoftwareKeyboard(_ visible: Bool, in window: UIWindow, phase: String) async throws {
+    private func requireSoftwareKeyboard(_ visible: Bool, tracker: UIView, in window: UIWindow, phase: String) async throws {
         do {
-            try await waitUntil { self.softwareKeyboardVisible(in: window) == visible }
+            try await waitUntil { self.softwareKeyboardVisible(tracker, in: window) == visible }
         } catch {
-            let message = "\(phase): expected software keyboard visible=\(visible); guide=\(window.keyboardLayoutGuide.layoutFrame), window=\(window.bounds), safeArea=\(window.safeAreaInsets)"
+            let message = "\(phase): expected software keyboard visible=\(visible); guide=\(tracker.frame), window=\(window.bounds), safeArea=\(window.safeAreaInsets)"
             print(message)
             throw NSError(domain: "InstalledEditorSoftwareKeyboard", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: message])
         }
     }
 
-    private func verifySoftwareKeyboardPreflight(in window: UIWindow) async throws {
+    private func verifySoftwareKeyboardPreflight(tracker: UIView, in window: UIWindow) async throws {
         // A real, independent input control establishes the software keyboard
         // capability before testing the product's Preview transition.
         window.endEditing(true)
-        try await requireSoftwareKeyboard(false, in: window, phase: "Keyboard preflight initial state")
+        try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Keyboard preflight initial state")
         let probe = UITextField(frame: CGRect(x: window.bounds.midX - 80,
                                               y: window.bounds.midY - 22, width: 160, height: 44))
         window.addSubview(probe)
@@ -1022,9 +1042,9 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         }
         XCTAssertTrue(probe.becomeFirstResponder())
         try await waitUntil { probe.isFirstResponder }
-        try await requireSoftwareKeyboard(true, in: window, phase: "Keyboard preflight input capability")
+        try await requireSoftwareKeyboard(true, tracker: tracker, in: window, phase: "Keyboard preflight input capability")
         XCTAssertTrue(probe.resignFirstResponder())
-        try await requireSoftwareKeyboard(false, in: window, phase: "Keyboard preflight dismissal")
+        try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Keyboard preflight dismissal")
         print("Software keyboard preflight passed")
     }
 
@@ -1033,20 +1053,24 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         let guide = window.keyboardLayoutGuide
         let originalFollowsUndockedKeyboard = guide.followsUndockedKeyboard
         guide.followsUndockedKeyboard = true
-        defer { guide.followsUndockedKeyboard = originalFollowsUndockedKeyboard }
+        let tracker = addKeyboardTracker(to: window)
+        defer {
+            tracker.removeFromSuperview()
+            guide.followsUndockedKeyboard = originalFollowsUndockedKeyboard
+        }
 
-        try await verifySoftwareKeyboardPreflight(in: window)
+        try await verifySoftwareKeyboardPreflight(tracker: tracker, in: window)
         let editor = try await newEditor()
         XCTAssertTrue(editor.becomeFirstResponder())
         editor.insertText("Keyboard focus")
-        try await requireSoftwareKeyboard(true, in: window, phase: "Editor keyboard appearance")
+        try await requireSoftwareKeyboard(true, tracker: tracker, in: window, phase: "Editor keyboard appearance")
         XCTAssertTrue(editor.isFirstResponder)
         let picker = try await awaitOwnedView(UISegmentedControl.self) {
             $0.window === editor.window && $0.numberOfSegments == 2 && $0.titleForSegment(at: 1) == "Preview"
         }
         picker.selectedSegmentIndex = 1
         picker.sendActions(for: .valueChanged)
-        try await requireSoftwareKeyboard(false, in: window, phase: "Preview keyboard dismissal")
+        try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Preview keyboard dismissal")
         try await waitUntil { !editor.isFirstResponder && picker.selectedSegmentIndex == 1 }
         XCTAssertFalse(editor.isFirstResponder)
         XCTAssertEqual(picker.selectedSegmentIndex, 1)
@@ -1057,7 +1081,7 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         let deadline = ContinuousClock.now + .seconds(1)
         while ContinuousClock.now < deadline {
             XCTAssertFalse(editor.isFirstResponder)
-            XCTAssertFalse(softwareKeyboardVisible(in: window), "Software keyboard reappeared in Preview")
+            XCTAssertEqual(softwareKeyboardVisible(tracker, in: window), false, "Software keyboard reappeared in Preview")
             await Task.yield()
         }
     }
