@@ -1163,6 +1163,18 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         XCTAssertTrue(editor.resignFirstResponder())
         try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Editor dismissed")
         try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "keyboard-dismissed")
+
+        // Starting to edit on the lowest visible line must not leave the
+        // insertion point behind the keyboard once the editor shrinks.
+        editor.setContentOffset(.zero, animated: false)
+        let lowest = try XCTUnwrap(editor.closestPosition(to: CGPoint(x: 40, y: editor.bounds.height - 30)))
+        editor.selectedTextRange = editor.textRange(from: lowest, to: lowest)
+        XCTAssertTrue(editor.becomeFirstResponder())
+        try await requireSoftwareKeyboard(true, tracker: tracker, in: window, phase: "Editor refocused")
+        try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "low-line-focused")
+        let caret = editor.caretRect(for: try XCTUnwrap(editor.selectedTextRange).start)
+        XCTAssertTrue(editor.bounds.contains(CGPoint(x: caret.midX, y: caret.midY)),
+                      "Insertion point hidden: caret=\(caret), visible=\(editor.bounds)")
     }
 
     private func requireEditorFillsHeight(_ editor: UITextView, in surface: UIView, tracker: UIView,
@@ -1199,7 +1211,15 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
             }
         }
         do {
-            try await waitUntil { gaps().allSatisfy { (0...24).contains($0) } }
+            // Measure the settled layout, not a frame of its animation.
+            var previous: [CGFloat] = []
+            var stableSince = ContinuousClock.now
+            try await waitUntil {
+                let current = gaps()
+                if current != previous { (previous, stableSince) = (current, .now) }
+                return current.allSatisfy { (0...24).contains($0) }
+                    && stableSince.duration(to: .now) >= .milliseconds(500)
+            }
         } catch {
             let message = "\(phase): unused space around the editor; gaps=\(gaps()), "
                 + "editorHeight=\(editor.bounds.height), surface=\(surface.bounds)"
