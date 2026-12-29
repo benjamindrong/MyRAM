@@ -9,7 +9,7 @@
           "path": "MyRAM.xcodeproj/project.pbxproj",
           "before": "100644 blob 6e6202ff04f17d5f12a35a93dfaafc02846faa38",
           "after": "100644 blob 8cc0b3cc1d72e41d34646b2955ba17bd24a936f6",
-          "reason": "Only add the shared public URL source to both existing native targets; no signing, dependencies, schemes or editor configuration changed."
+          "reason": "Only add the shared public URL source to both existing native targets and raise every target to version 1.0.1 build 2; no signing, dependencies, schemes or editor configuration changed."
         },
         {
           "path": "MyRAM/Mac/MyRAMMacApp.swift",
@@ -45,7 +45,7 @@
           "path": "MyRAMMacTests/MacStartupCoordinatorTests.swift",
           "before": "100644 blob 5559a6cbecd393f01a06cc4dac78e7e2d29f34b9",
           "after": "100644 blob bf820cc842c6b13869d59411eb7303e3e5e5dc35",
-          "reason": "Add a focused shared URL destination regression; existing native test scenarios unchanged."
+          "reason": "Add a shared URL destination regression and an explicitly enabled Help menu test that the policy opens in the default browser; existing native test scenarios unchanged."
         },
         {
           "path": "MyRAMTests/MarkdownPreviewUIKitHarnessTests.swift",
