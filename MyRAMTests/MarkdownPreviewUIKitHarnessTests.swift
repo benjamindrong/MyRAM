@@ -1025,14 +1025,14 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
     // Inspect actual keyboard occlusion rather than depending on a particular
     // notification being posted. When hidden, UIKit's guide occupies at most
     // the bottom safe-area inset; undocked iPad keyboards must also be tracked.
-    // The guide's own layoutFrame stays zero on a window with no constraints to
-    // it, so measure a view pinned to the guide.
-    private func addKeyboardTracker(to window: UIWindow) -> UIView {
+    // UIKit never resolves the window's own guide here; the root view's guide
+    // follows the keyboard, so measure a view pinned to that one.
+    private func addKeyboardTracker(to root: UIView) -> UIView {
         let tracker = UIView()
         tracker.isHidden = true
         tracker.translatesAutoresizingMaskIntoConstraints = false
-        window.addSubview(tracker)
-        let guide = window.keyboardLayoutGuide
+        root.addSubview(tracker)
+        let guide = root.keyboardLayoutGuide
         NSLayoutConstraint.activate([
             tracker.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             tracker.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
@@ -1046,7 +1046,7 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
     // can never satisfy a hidden or visible check.
     private func softwareKeyboardVisible(_ tracker: UIView, in window: UIWindow) -> Bool? {
         window.layoutIfNeeded()
-        let frame = tracker.frame
+        let frame = tracker.convert(tracker.bounds, to: window)
         guard frame.width > 1 else { return nil }
         let usableBounds = window.bounds.inset(by: UIEdgeInsets(
             top: 0, left: 0, bottom: window.safeAreaInsets.bottom, right: 0
@@ -1059,7 +1059,7 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         do {
             try await waitUntil { self.softwareKeyboardVisible(tracker, in: window) == visible }
         } catch {
-            let message = "\(phase): expected software keyboard visible=\(visible); guide=\(tracker.frame), window=\(window.bounds), safeArea=\(window.safeAreaInsets)"
+            let message = "\(phase): expected software keyboard visible=\(visible); guide=\(tracker.convert(tracker.bounds, to: window)), window=\(window.bounds), safeArea=\(window.safeAreaInsets)"
             print(message)
             throw NSError(domain: "InstalledEditorSoftwareKeyboard", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: message])
@@ -1088,10 +1088,11 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
 
     func testInstalledKeyboardDismissal() async throws {
         let window = try await awaitOwnedView(UIWindow.self) { $0.isKeyWindow }
-        let guide = window.keyboardLayoutGuide
+        let root = try XCTUnwrap(window.rootViewController?.view)
+        let guide = root.keyboardLayoutGuide
         let originalFollowsUndockedKeyboard = guide.followsUndockedKeyboard
         guide.followsUndockedKeyboard = true
-        let tracker = addKeyboardTracker(to: window)
+        let tracker = addKeyboardTracker(to: root)
         defer {
             tracker.removeFromSuperview()
             guide.followsUndockedKeyboard = originalFollowsUndockedKeyboard
