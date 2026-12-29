@@ -8,7 +8,7 @@
         {
           "path": "MyRAM.xcodeproj/project.pbxproj",
           "before": "100644 blob 6e6202ff04f17d5f12a35a93dfaafc02846faa38",
-          "after": "100644 blob bedf2b9d7afea10bc234d25f2f4c16de7b4fac6d",
+          "after": "100644 blob 8cc0b3cc1d72e41d34646b2955ba17bd24a936f6",
           "reason": "Only add the shared public URL source to both existing native targets; no signing, dependencies, schemes or editor configuration changed."
         },
         {
@@ -44,7 +44,7 @@
         {
           "path": "MyRAMMacTests/MacStartupCoordinatorTests.swift",
           "before": "100644 blob 5559a6cbecd393f01a06cc4dac78e7e2d29f34b9",
-          "after": "100644 blob 5af28c32287d690e75abe2dbb11b6c6c0c02e104",
+          "after": "100644 blob bf820cc842c6b13869d59411eb7303e3e5e5dc35",
           "reason": "Add a focused shared URL destination regression; existing native test scenarios unchanged."
         },
         {
