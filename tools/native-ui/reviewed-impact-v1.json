@@ -80,8 +80,8 @@
         {
           "path": "MyRAM/Markdown/MarkdownPreview.swift",
           "before": "100644 blob df98e3ae1d7cc422f5dbfc3c0619c41cb0716268",
-          "after": "100644 blob a5665f987bc61e376588bc28cf9fdf042992c714",
-          "reason": "Drop the removed opt-in sizing argument at three iOS-only call sites; Preview sizing and the Mac branch are unchanged. Shared-file acceptance classification remains mandatory."
+          "after": "100644 blob c8d4e264a823adc23a3c30ca0973215e588db2e7",
+          "reason": "Drop the removed opt-in sizing argument at three iOS-only call sites and align iOS Preview content to the leading edge inside its panel; the Mac branch is unchanged. Shared-file acceptance classification remains mandatory."
         },
         {
           "path": "MyRAM/Views/NoteEditorView.swift",
@@ -92,8 +92,8 @@
         {
           "path": "MyRAMTests/MarkdownPreviewUIKitHarnessTests.swift",
           "before": "100644 blob 97cfa8bf308fb20eb5313a2501e00c0fdcda5c93",
-          "after": "100644 blob 5521b7285f24f580a292f1f1d48cd9d7120fe33a",
-          "reason": "iOS-hosted tests only: add installed editor-height and every-panel sizing scenarios plus ordinary single and nested panel regressions; existing scenarios unchanged."
+          "after": "100644 blob f505a5ff8294ff611106a82d69b906d895c9acef",
+          "reason": "iOS-hosted tests only: add installed editor-height and every-panel sizing scenarios plus ordinary panel sizing and Preview alignment regressions; existing scenarios unchanged."
         },
         {
           "path": "Scripts/run-installed-session.sh",
