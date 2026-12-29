@@ -2969,7 +2969,7 @@ private struct AttachmentThumbnail: View {
     }
 }
 
-private struct AttachmentStrip: View {
+struct AttachmentStrip: View {
     let attachments: [NotePhotoAttachment]
     @Binding var isExpanded: Bool
     let backgroundColor: Color

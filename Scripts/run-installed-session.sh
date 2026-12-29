@@ -152,14 +152,14 @@ case "$focus" in
 esac
 captured_ready=false
 scenarios=(testInstalledInlineHeadingAndList testInstalledInlineTable
-  testInstalledAccessibleFormatting testInstalledKeyboardDismissal testInstalledEditorFillsAvailableHeight testInstalledOfflineWrite testInstalledOfflineRead testInstalledOfflineRecovered
+  testInstalledAccessibleFormatting testInstalledKeyboardDismissal testInstalledEditorFillsAvailableHeight testInstalledEditorPanelsKeepTheirContentHeight testInstalledOfflineWrite testInstalledOfflineRead testInstalledOfflineRecovered
   testInstalledHeadingAndList testInstalledNestedList testInstalledPreviewSearchAndSelection testInstalledRapidToggle
   testInstalledNewNoteAndTitles testInstalledFolderRename testInstalledListDiagnostics testInstalledEditorDiagnostics
   testInstalledFormattingOverflow testInstalledRenderedPreview testInstalledCapturedWrite testInstalledCapturedRead)
 if [[ "$focus" == keyboard-remediation ]]; then
   scenarios=(testInstalledNewNoteAndTitles testInstalledKeyboardDismissal)
 elif [[ "$focus" == editor-height ]]; then
-  scenarios=(testInstalledEditorFillsAvailableHeight)
+  scenarios=(testInstalledEditorFillsAvailableHeight testInstalledEditorPanelsKeepTheirContentHeight)
 fi
 for scenario in "${scenarios[@]}"; do
   if [[ "$focus" == inline && "$scenario" != testInstalledInline* ]]; then continue; fi
