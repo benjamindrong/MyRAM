@@ -848,6 +848,43 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         button.sendActions(for: .primaryActionTriggered)
     }
 
+    // Matches MyRAMUITests.waitForStableHitTarget: the control must be enabled,
+    // hittable and unmoved for one continuous second before it is pressed.
+    private func waitForStableHitTarget(_ identifier: String, label: String) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(10)
+        var previousFrame: CGRect?
+        var stableSince: ContinuousClock.Instant?
+        while clock.now < deadline {
+            let frame = hittableFrame(identifier, label: label)
+            if let frame, frame == previousFrame, let stableSince {
+                if stableSince.duration(to: clock.now) >= .seconds(1) { return }
+            } else {
+                previousFrame = frame
+                stableSince = frame == nil ? nil : clock.now
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw NSError(domain: "Control never became a stable hit target: " + identifier, code: 5)
+    }
+
+    private func hittableFrame(_ identifier: String, label: String) -> CGRect? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let window = scenes.flatMap(\.windows).first(where: { $0.isKeyWindow && !$0.isHidden }) else { return nil }
+        var pending: [UIView] = [window]
+        while let view = pending.popLast() {
+            if view.isHidden || view.alpha <= 0 { continue }
+            if let button = view as? UIButton, button.accessibilityIdentifier == identifier,
+               button.accessibilityLabel == label, button.isEnabled, !button.bounds.isEmpty {
+                let frame = button.convert(button.bounds, to: window)
+                let hit = window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)
+                if hit?.isDescendant(of: button) == true { return frame }
+            }
+            pending.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
     private func newEditor() async throws -> UITextView {
         try await press("notes-topbar-new-note")
         return try await awaitOwnedView(UITextView.self) {
@@ -855,8 +892,7 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         }
     }
 
-    private func submitName(_ name: String, placeholder: String, previous: String = "",
-                            keyboardShown: XCTestExpectation? = nil) async throws {
+    private func submitName(_ name: String, placeholder: String, previous: String = "") async throws {
         let field = try await awaitOwnedView(UITextField.self) {
             $0.placeholder == placeholder && $0.isEnabled && $0.window?.isKeyWindow == true
         }
@@ -869,19 +905,17 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         try await waitUntil { !alert.isBeingPresented && alert.transitionCoordinator == nil }
         if !field.isFirstResponder { XCTAssertTrue(field.becomeFirstResponder()) }
         XCTAssertTrue(field.isFirstResponder)
-        if let keyboardShown { await fulfillment(of: [keyboardShown], timeout: 8) }
         XCTAssertEqual(field.text, previous)
         field.selectAll(nil)
         field.insertText(name)
         XCTAssertEqual(field.text, name)
         let action = try XCTUnwrap(alert.actions.first { $0.title == (creating ? "Create" : "Save") })
         try await waitUntil { action.isEnabled && !alert.isBeingPresented }
-        let hidden = keyboardShown.map { _ in
-            expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
-        }
         field.insertText("\n")
-        try await waitUntil { alert.presentingViewController == nil && field.window == nil }
-        if let hidden { await fulfillment(of: [hidden], timeout: 8) }
+        try await waitUntil {
+            alert.presentingViewController == nil && alert.transitionCoordinator == nil
+                && field.window == nil && !field.isFirstResponder
+        }
     }
 
     func testInstalledNewNoteAndTitles() async throws {
@@ -892,12 +926,10 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         XCTAssertNil(ownedElement("note-attachments", in: surface))
         var previous = "Untitled"
         for title in ["Native title verification", "Native title renamed"] {
-            // The alert may detach before its keyboard finishes dismissing. A second
-            // presentation must start after the previous input session has ended.
-            let shown = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil)
+            // Title editing requires a real input session, not an on-screen keyboard.
+            try await waitForStableHitTarget("edit-note-title", label: previous)
             try await press("edit-note-title", label: previous)
-            try await submitName(title, placeholder: "Title", previous: previous == "Untitled" ? "" : previous,
-                                 keyboardShown: shown)
+            try await submitName(title, placeholder: "Title", previous: previous == "Untitled" ? "" : previous)
             _ = try await awaitOwnedView(UIButton.self) {
                 $0.accessibilityIdentifier == "edit-note-title" && $0.accessibilityLabel == title
             }
@@ -990,41 +1022,107 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         _ = try await awaitOwnedView(UIButton.self) { $0.accessibilityIdentifier == "editor-sync-status-indicator" && $0.isEnabled }
     }
 
+    // Inspect actual keyboard occlusion rather than depending on a particular
+    // notification being posted. When hidden, UIKit's guide occupies at most
+    // the bottom safe-area inset; undocked iPad keyboards must also be tracked.
+    // UIKit never resolves the window's own guide here; the root view's guide
+    // follows the keyboard, so measure a view pinned to that one.
+    private func addKeyboardTracker(to root: UIView) -> UIView {
+        let tracker = UIView()
+        tracker.isHidden = true
+        tracker.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(tracker)
+        let guide = root.keyboardLayoutGuide
+        NSLayoutConstraint.activate([
+            tracker.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            tracker.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            tracker.topAnchor.constraint(equalTo: guide.topAnchor),
+            tracker.bottomAnchor.constraint(equalTo: guide.bottomAnchor)
+        ])
+        return tracker
+    }
+
+    // Returns nil until the guide has a real width, so an unmeasured keyboard
+    // can never satisfy a hidden or visible check.
+    private func softwareKeyboardVisible(_ tracker: UIView, in window: UIWindow) -> Bool? {
+        window.layoutIfNeeded()
+        let frame = tracker.convert(tracker.bounds, to: window)
+        guard frame.width > 1 else { return nil }
+        let usableBounds = window.bounds.inset(by: UIEdgeInsets(
+            top: 0, left: 0, bottom: window.safeAreaInsets.bottom, right: 0
+        ))
+        let overlap = frame.intersection(usableBounds)
+        return !overlap.isNull && overlap.width > 1 && overlap.height > 1
+    }
+
+    private func requireSoftwareKeyboard(_ visible: Bool, tracker: UIView, in window: UIWindow, phase: String) async throws {
+        do {
+            try await waitUntil { self.softwareKeyboardVisible(tracker, in: window) == visible }
+        } catch {
+            let message = "\(phase): expected software keyboard visible=\(visible); guide=\(tracker.convert(tracker.bounds, to: window)), window=\(window.bounds), safeArea=\(window.safeAreaInsets)"
+            print(message)
+            throw NSError(domain: "InstalledEditorSoftwareKeyboard", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: message])
+        }
+    }
+
+    private func verifySoftwareKeyboardPreflight(tracker: UIView, in window: UIWindow) async throws {
+        // A real, independent input control establishes the software keyboard
+        // capability before testing the product's Preview transition.
+        window.endEditing(true)
+        try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Keyboard preflight initial state")
+        let probe = UITextField(frame: CGRect(x: window.bounds.midX - 80,
+                                              y: window.bounds.midY - 22, width: 160, height: 44))
+        window.addSubview(probe)
+        defer {
+            probe.resignFirstResponder()
+            probe.removeFromSuperview()
+        }
+        XCTAssertTrue(probe.becomeFirstResponder())
+        try await waitUntil { probe.isFirstResponder }
+        try await requireSoftwareKeyboard(true, tracker: tracker, in: window, phase: "Keyboard preflight input capability")
+        XCTAssertTrue(probe.resignFirstResponder())
+        try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Keyboard preflight dismissal")
+        print("Software keyboard preflight passed")
+    }
+
     func testInstalledKeyboardDismissal() async throws {
         let window = try await awaitOwnedView(UIWindow.self) { $0.isKeyWindow }
-        let bounds = window.convert(window.bounds, to: window.screen.coordinateSpace)
-        let shown = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil) { notice in
-            guard let end = notice.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else { return false }
-            return !bounds.intersection(end.cgRectValue).isEmpty
+        let root = try XCTUnwrap(window.rootViewController?.view)
+        let guide = root.keyboardLayoutGuide
+        let originalFollowsUndockedKeyboard = guide.followsUndockedKeyboard
+        guide.followsUndockedKeyboard = true
+        let tracker = addKeyboardTracker(to: root)
+        defer {
+            tracker.removeFromSuperview()
+            guide.followsUndockedKeyboard = originalFollowsUndockedKeyboard
         }
-        let changed = NotificationCenter.default.addObserver(forName: UIResponder.keyboardDidChangeFrameNotification, object: nil, queue: .main) { notice in
-            if let value = notice.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue {
-                print("Software keyboard end frame", value.cgRectValue)
-            }
-        }
-        defer { NotificationCenter.default.removeObserver(changed) }
+
+        try await verifySoftwareKeyboardPreflight(tracker: tracker, in: window)
         let editor = try await newEditor()
         XCTAssertTrue(editor.becomeFirstResponder())
         editor.insertText("Keyboard focus")
-        await fulfillment(of: [shown], timeout: 8)
+        try await requireSoftwareKeyboard(true, tracker: tracker, in: window, phase: "Editor keyboard appearance")
         XCTAssertTrue(editor.isFirstResponder)
         let picker = try await awaitOwnedView(UISegmentedControl.self) {
             $0.window === editor.window && $0.numberOfSegments == 2 && $0.titleForSegment(at: 1) == "Preview"
         }
-        let hidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
         picker.selectedSegmentIndex = 1
         picker.sendActions(for: .valueChanged)
-        await fulfillment(of: [hidden], timeout: 8)
+        try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Preview keyboard dismissal")
+        try await waitUntil { !editor.isFirstResponder && picker.selectedSegmentIndex == 1 }
         XCTAssertFalse(editor.isFirstResponder)
         XCTAssertEqual(picker.selectedSegmentIndex, 1)
         let surface = try controllerSurface(containing: picker, window: XCTUnwrap(picker.window))
         _ = try await requireElement("markdown-preview-reminder", in: surface)
         _ = try await requireElement("markdown-preview-body", in: surface)
         XCTAssertNil(ownedElement("markdown-preview-fallback", in: surface))
-        let regained = expectation(forNotification: UIResponder.keyboardWillShowNotification, object: nil)
-        regained.isInverted = true
-        await fulfillment(of: [regained], timeout: 1)
-        XCTAssertFalse(editor.isFirstResponder)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while ContinuousClock.now < deadline {
+            XCTAssertFalse(editor.isFirstResponder)
+            XCTAssertEqual(softwareKeyboardVisible(tracker, in: window), false, "Software keyboard reappeared in Preview")
+            await Task.yield()
+        }
     }
 
     func testInstalledOfflineWrite() async throws {

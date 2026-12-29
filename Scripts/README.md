@@ -121,6 +121,13 @@ The read-only check can query Xcode and existing simulator configuration for
 evidence reuse. It starts no UI session, simulator, or test. It seals the
 selection, target, candidate, and original receipt and artifact hashes under
 AutomatedVerification. Unclassified impact must be resolved in review.
+For narrowly scoped non-editor changes, `tools/native-ui/reviewed-impact-v1.json`
+records the exact target, complete behavioral changed-path set and before/after
+Git blob identities with the reviewer's rationale. A stale target, changed input
+or additional behavioral path invalidates the whole decision; classified editor
+requirements cannot be waived. The record is proposed in the PR and must be
+approved through the same review as its implementation. It is an applicability
+decision, not evidence that the relevant native feature tests passed.
 Installed-editor evidence covers its editor scenarios. Storage migration,
 release packaging, and other functionality need their own applicable evidence.
 

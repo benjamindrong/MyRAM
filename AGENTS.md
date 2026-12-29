@@ -22,9 +22,10 @@
 7. Follow the required scope, Git safety, verification, severity, evidence, traceability, and readiness standards from the selected workflow.
 8. In MyRAM, call any feature or code named **pinned thought** by the approved term **pinned text**.
 9. MyRAM completion verification ownership:
-    * After the focused implementation gate passes and a stable candidate exists, GitHub PR Actions owns automatic `git diff --check` and the broad `MyRAMMacTests` suite when applicable.
+    * All verification runs locally. The GitHub `PR verification` workflow is manual-only: opening or updating a PR runs nothing, and missing hosted checks are neither a pass nor a blocker. Start it only when the user asks.
+    * After the focused implementation gate passes and a stable candidate exists, run `git diff --check` and, when applicable, the broad `MyRAMMacTests` suite with `python3 -B Scripts/verify.py mac`. The pre-push hook checks Git state only and launches no tests.
+    * Installed-editor acceptance is separate and explicit. Follow `Scripts/README.md` for its commands and evidence-reuse rules.
     * Complete iOS application tests, iOS UI tests, iOS Simulator builds, ticket-specific focused iOS selectors, and other simulator/device evidence are local verification owned by the normal development macOS login. Do not require a GitHub self-hosted runner, a dedicated runner macOS account, or user switching as a completion gate.
-    * Start required local iOS verification concurrently with CI-owned verification when both are needed.
     * Do not rerun equivalent evidence merely because a later candidate changes only documentation, workflow configuration, or other files that cannot affect the already-verified application/test source. Record the source-equivalent candidate identity when reusing evidence.
     * When a source or test change can invalidate prior local iOS evidence, rerun only the affected focused or broad local verification.
-    * Classify any failed hosted or local verification from observed evidence before modifying source. A red hosted iOS job by itself is not evidence that the candidate is wrong.
+    * Classify any failed verification from observed evidence before modifying source. If a manually started hosted run fails, that alone is not evidence that the candidate is wrong.

@@ -23,7 +23,7 @@ WORKFLOW = ".github/workflows/pr-verification.yml"
 TOOLING = {
     "Scripts/pre-push", "Scripts/verify.py", "tools/native-ui/verify_native.py",
     "Scripts/tests/test_pre_push.py", "Scripts/tests/test_native_verifier.py",
-    "Scripts/tests/test_native_acceptance.py",
+    "Scripts/tests/test_native_acceptance.py", "tools/native-ui/reviewed-impact-v1.json",
 }
 # The installed iOS worker runs hosted MyRAMTests, not MyRAMUITests.
 # Both simulator families build the same sources. A family-specific exception
@@ -117,15 +117,21 @@ def installed_differences(repo, source, head, platform):
     return changed, equivalent
 
 
-def selection(paths, dependency_changed=False):
+def selection(paths, dependency_changed=False, reviewed=None):
+    reviewed = reviewed or {}
     rows = []
     for path in sorted(set(paths)):
         platforms, reason = classify(path)
         if path == WORKFLOW and dependency_changed:
             platforms, reason = None, "NearbySyncCore dependency pin changed; review shared native impact"
-        rows.append(dict(path=path, platforms=platforms, reason=reason,
-                         status="outstanding" if platforms is None else
-                         "required" if platforms else "not_applicable"))
+        if platforms is None and path in reviewed:
+            decision = reviewed[path]
+            rows.append(dict(path=path, platforms=(), status="not_applicable",
+                             reason=decision["reason"], review=decision))
+        else:
+            rows.append(dict(path=path, platforms=platforms, reason=reason,
+                             status="outstanding" if platforms is None else
+                             "required" if platforms else "not_applicable"))
     return rows
 
 
@@ -141,6 +147,67 @@ def paths_between(repo, source, head):
     return [p.decode("utf-8", "surrogateescape") for p in git(
         repo, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", source, head, "--"
     ).split(b"\0") if p]
+
+
+REVIEW_PATH = "tools/native-ui/reviewed-impact-v1.json"
+
+
+def tree_entry(repo, revision, path):
+    data = git(repo, "ls-tree", "-z", revision, "--", ":(literal)" + path)
+    if not data:
+        return None
+    entry, name = data.removesuffix(b"\0").split(b"\t", 1)
+    if name.decode("utf-8", "surrogateescape") != path:
+        raise ValueError("Unexpected reviewed tree entry")
+    return entry.decode("ascii")
+
+
+def reviewed_impacts(repo, base, head, paths):
+    """Bind a reviewed non-editor decision to the entire exact behavioral diff.
+
+    A changed source/test/build input invalidates the decision. A review cannot
+    override a classified native editor requirement or mark evidence passed.
+    """
+    unknown = {path for path in paths if classify(path)[0] is None}
+    if not unknown:
+        return {}
+    entry = tree_entry(repo, head, REVIEW_PATH)
+    if entry is None:
+        return {}
+    if not re.fullmatch(r"100644 blob [0-9a-f]{40}", entry):
+        raise ValueError("Reviewed impact must be a regular committed JSON blob")
+    document = json.loads(git(repo, "cat-file", "blob", entry.split()[-1]))
+    if (not isinstance(document, dict) or set(document) != {"schema", "reviews"}
+            or document["schema"] != "myram.installed-editor-reviewed-impact.v1"
+            or not isinstance(document["reviews"], list)):
+        raise ValueError("Invalid reviewed-impact contract")
+    scope = {p for p in paths if classify(p)[0] != ()}
+    actual = {p: (tree_entry(repo, base, p), tree_entry(repo, head, p)) for p in scope}
+    matches = []
+    for review in document["reviews"]:
+        if (not isinstance(review, dict) or set(review) != {"target", "source", "changes"}
+                or not oid(review["target"]) or not isinstance(review["source"], str)
+                or not review["source"].strip() or not isinstance(review["changes"], list)):
+            raise ValueError("Invalid reviewed-impact record")
+        decisions = {}
+        for change in review["changes"]:
+            if (not isinstance(change, dict) or set(change) != {"path", "before", "after", "reason"}
+                    or not isinstance(change["path"], str) or not change["path"]
+                    or change["path"] in decisions or not isinstance(change["reason"], str)
+                    or not change["reason"].strip()
+                    or change["before"] == change["after"]
+                    or any(v is not None and (not isinstance(v, str)
+                        or not re.fullmatch(r"100(?:644|755) blob [0-9a-f]{40}", v))
+                           for v in (change["before"], change["after"]))):
+                raise ValueError("Invalid reviewed-impact change")
+            decisions[change["path"]] = change
+        if (review["target"] == base and set(decisions) == scope
+                and all(actual[p] == (d["before"], d["after"]) for p, d in decisions.items())):
+            matches.append({p: dict(decisions[p], source=review["source"], target=base,
+                                    contract_blob=entry.split()[-1]) for p in unknown})
+    if len(matches) > 1:
+        raise ValueError("Ambiguous reviewed-impact decisions")
+    return matches[0] if matches else {}
 
 
 def oid(value):
@@ -395,7 +462,8 @@ def inspect(repo, authority, target, head, current_context=None):
     if base == head:
         raise ValueError("Candidate has no independent scope against target")
     paths = paths_between(repo, base, head)
-    rows = selection(paths, WORKFLOW in paths and dependency_pin_changed(repo, base, head))
+    rows = selection(paths, WORKFLOW in paths and dependency_pin_changed(repo, base, head),
+                     reviewed_impacts(repo, base, head, paths))
     if not rows:
         raise ValueError("Empty candidate scope")
     required = selected(rows)
