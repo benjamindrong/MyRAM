@@ -69,6 +69,13 @@ jq() {
                          ["test:testInstalledNewNoteAndTitles", "test:testInstalledKeyboardDismissal"])
         self.assertFalse(any(line.startswith("journal:") for line in trace))
 
+    def test_editor_height_only_executes_the_sizing_scenario(self):
+        result, trace = self.run_dispatch("none", focus="editor-height")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line for line in trace if line.startswith("test:")],
+                         ["test:testInstalledEditorFillsAvailableHeight"])
+        self.assertFalse(any(line.startswith("journal:") for line in trace))
+
     def test_inline_success_executes_both_selected_scenarios(self):
         result, trace = self.run_dispatch("none", focus="inline")
         self.assertEqual(result.returncode, 0, result.stderr)

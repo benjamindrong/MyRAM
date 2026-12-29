@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import MyRAM
@@ -1125,6 +1126,89 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         }
     }
 
+    // The body editor must own every point between the Edit/Preview selector
+    // and the bottom controls, and the controls must rest on the keyboard or,
+    // when it is hidden, on the bottom safe area.
+    func testInstalledEditorFillsAvailableHeight() async throws {
+        let editor = try await newEditor()
+        let window = try XCTUnwrap(editor.window)
+        let surface = try controllerSurface(containing: editor, window: window)
+        // On iPad the editor is a centered sheet, whose own guide ends at the
+        // sheet. Only the window's root view tells a keyboard from that space.
+        let root = try XCTUnwrap(window.rootViewController?.view)
+        let guide = root.keyboardLayoutGuide
+        let originalFollowsUndockedKeyboard = guide.followsUndockedKeyboard
+        guide.followsUndockedKeyboard = true
+        let tracker = addKeyboardTracker(to: root)
+        defer {
+            tracker.removeFromSuperview()
+            guide.followsUndockedKeyboard = originalFollowsUndockedKeyboard
+        }
+
+        window.endEditing(true)
+        try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Editor opened")
+        try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "keyboard-hidden")
+
+        try await press("keyboard-control-overflow-toggle", label: "Show Formatting")
+        _ = try await requireElement("keyboard-control-overflow-panel", in: surface)
+        try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "formatting-open")
+        try await press("keyboard-control-overflow-toggle", label: "Hide Formatting")
+        try await waitUntil { self.ownedElement("keyboard-control-overflow-panel", in: surface) == nil }
+
+        XCTAssertTrue(editor.becomeFirstResponder())
+        editor.insertText(Array(repeating: "A line of note text", count: 80).joined(separator: "\n"))
+        try await requireSoftwareKeyboard(true, tracker: tracker, in: window, phase: "Editor focused")
+        try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "keyboard-visible")
+
+        XCTAssertTrue(editor.resignFirstResponder())
+        try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Editor dismissed")
+        try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "keyboard-dismissed")
+    }
+
+    private func requireEditorFillsHeight(_ editor: UITextView, in surface: UIView, tracker: UIView,
+                                          phase: String) async throws {
+        let picker = try await awaitOwnedView(UISegmentedControl.self) {
+            $0.isDescendant(of: surface) && $0.numberOfSegments == 2 && $0.titleForSegment(at: 1) == "Preview"
+        }
+        let toggle = try await awaitOwnedView(UIButton.self) {
+            $0.isDescendant(of: surface) && $0.accessibilityIdentifier == "keyboard-control-overflow-toggle"
+        }
+        // Every gap is a fixed stack spacing plus control padding, so it must
+        // not grow with the height of the device or window.
+        func gaps() -> [CGFloat] {
+            guard let window = surface.window, let keyboard = softwareKeyboardVisible(tracker, in: window) else { return [-1] }
+            func frame(_ view: UIView) -> CGRect { view.convert(view.bounds, to: window) }
+            let safeBottom = frame(surface).maxY - surface.safeAreaInsets.bottom
+            let bottom = keyboard ? min(safeBottom, frame(tracker).minY) : safeBottom
+            let body = frame(editor)
+            let controls = frame(toggle)
+            var result = [body.minY - frame(picker).maxY]
+            if let panel = ownedElement("keyboard-control-overflow-panel", in: surface) as? UIView {
+                result += [frame(panel).minY - body.maxY, controls.minY - frame(panel).maxY]
+            } else {
+                result.append(controls.minY - body.maxY)
+            }
+            return result + [bottom - controls.maxY]
+        }
+        defer {
+            if let window = surface.window, let png = try? renderedOwnedSurface(surface, window: window) {
+                let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                attachment.name = "editor-height-" + phase
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+        do {
+            try await waitUntil { gaps().allSatisfy { (0...24).contains($0) } }
+        } catch {
+            let message = "\(phase): unused space around the editor; gaps=\(gaps()), "
+                + "editorHeight=\(editor.bounds.height), surface=\(surface.bounds)"
+            print(message)
+            throw NSError(domain: "InstalledEditorHeight", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        print("\(phase): editorHeight=\(editor.bounds.height), gaps=\(gaps()), surface=\(surface.bounds)")
+    }
+
     func testInstalledOfflineWrite() async throws {
         _ = try await awaitOwnedView(UIButton.self) { $0.accessibilityIdentifier == "startup-retry-sync" }
         try await writeDurableNote()
@@ -1386,6 +1470,31 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
     }
 
 #endif
+
+    /// Every editor panel (controls, formatting, attachments, Preview) shares
+    /// this container. It must take its content's height and leave the rest to
+    /// the flexible sibling, at both iPhone and iPad sizes.
+    func testNativeEditorPanelLeavesSpareHeightToTheEditor() throws {
+        for size in [CGSize(width: 390, height: 760), CGSize(width: 1024, height: 1290)] {
+            let host = UIHostingController(rootView: VStack(spacing: 8) {
+                Color.clear
+                NativeEditorPanel(identifier: "sizing-panel") { Color.red.frame(width: 120, height: 38) }
+            }.ignoresSafeArea())
+            let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true }
+            window.layoutIfNeeded()
+            var pending: [UIView] = [host.view]
+            var panel: UIView?
+            while let view = pending.popLast() {
+                if view.accessibilityIdentifier == "sizing-panel" { panel = view; break }
+                pending.append(contentsOf: view.subviews)
+            }
+            let frame = try XCTUnwrap(panel).frame
+            XCTAssertEqual(frame.height, 38, accuracy: 1, "Panel claimed spare height in \(size)")
+        }
+    }
 
     func testOwnedEditorLayerChangesAfterTextInsertion() throws {
         let editor = EditorTextViewFactory.makeEditorTextView(
