@@ -10,6 +10,29 @@ final class MacStartupCoordinatorTests: XCTestCase {
                        "https://northsignalstudio.com/privacy.html")
     }
 
+    /// Explicit acceptance only: this opens a page in the default browser and takes focus.
+    func testPrivacyPolicyHelpMenuItemOpensDefaultBrowser() async throws {
+        guard ProcessInfo.processInfo.environment["MYRAM_PRIVACY_POLICY_OPEN"] == "1" else {
+            throw XCTSkip("Requires explicit browser verification")
+        }
+        let browser = try XCTUnwrap(NSWorkspace.shared.urlForApplication(toOpen: MyRAMPublicLinks.privacyPolicy))
+        let help = try XCTUnwrap(NSApplication.shared.mainMenu?.item(withTitle: "Help")?.submenu)
+        help.update()
+        let index = help.indexOfItem(withTitle: "Privacy Policy")
+        XCTAssertTrue(try XCTUnwrap(help.item(at: index)).isEnabled)
+        NSApplication.shared.activate()
+        let opened = XCTNSNotificationExpectation(
+            name: NSWorkspace.didActivateApplicationNotification, object: nil,
+            notificationCenter: NSWorkspace.shared.notificationCenter
+        )
+        opened.handler = { notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            return app?.bundleURL?.standardizedFileURL == browser.standardizedFileURL
+        }
+        help.performActionForItem(at: index)
+        await fulfillment(of: [opened], timeout: 15)
+    }
+
     private func requireSandboxCandidate() throws {
         let candidate = try XCTUnwrap(MyRAMSyncRuntimeConfiguration.current().testHostCandidate())
         let expected = try XCTUnwrap(ProcessInfo.processInfo.environment["MYRAM_CANDIDATE_SHA"])

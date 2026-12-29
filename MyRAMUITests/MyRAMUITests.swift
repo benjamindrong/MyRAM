@@ -30,6 +30,29 @@ final class MyRAMUITests: XCTestCase {
         XCTAssertEqual(policy.label, "Privacy Policy")
     }
 
+    func testPrivacyPolicyOpensPublishedPageFromNotesListMenu() throws {
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        safari.terminate()
+        let app = makeApp()
+        app.launch()
+        let more = app.buttons["notes-list-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: Timeout.standard))
+        more.tap()
+        let policy = app.descendants(matching: .any)
+            .matching(identifier: "privacy-policy").firstMatch
+        XCTAssertTrue(policy.waitForExistence(timeout: Timeout.standard))
+        policy.tap()
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15), "The policy must open in the browser")
+        // Only the published MyRAM policy has both headings; an error page has neither.
+        let page = safari.webViews
+        XCTAssertTrue(page.staticTexts["Privacy Policy"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(page.staticTexts["MyRAM"].firstMatch.waitForExistence(timeout: Timeout.standard))
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "privacy-policy-page"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
     func testPinnedTextSectionKeepsDistinctControlAndRowIdentifiers() throws {
         let app = makeApp()
         app.launch()
