@@ -685,6 +685,78 @@ final class MyRAMUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Attachments"].exists)
     }
 
+    /// The tightest editor layout: photos expanded while the keyboard is open.
+    func testExpandedAttachmentsWithKeyboardKeepEditorUsable() throws {
+        let app = makeApp()
+        app.launch()
+        openNewNote(in: app)
+
+        let direct = app.buttons["topbar-attachments"]
+        if direct.waitForExistence(timeout: Timeout.short) {
+            direct.tap()
+        } else {
+            let more = app.buttons["note-editor-more"]
+            XCTAssertTrue(more.waitForExistence(timeout: Timeout.standard))
+            more.tap()
+            let attachments = app.buttons["Attachments"]
+            XCTAssertTrue(attachments.waitForExistence(timeout: Timeout.standard))
+            attachments.tap()
+        }
+        let library = app.buttons["Photo Library"]
+        XCTAssertTrue(library.waitForExistence(timeout: Timeout.standard))
+        library.tap()
+        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 20), "The simulator photo library must offer a photo")
+        XCTAssertTrue(waitForStableHitTarget(photo))
+        photo.tap()
+        let addPhoto = app.buttons["Add"]
+        XCTAssertTrue(addPhoto.waitForExistence(timeout: Timeout.standard))
+        addPhoto.tap()
+
+        // Importing expands the strip. Exercise its real arrow in both directions.
+        let strip = app.descendants(matching: .any)["note-attachments"].firstMatch
+        XCTAssertTrue(strip.waitForExistence(timeout: 20))
+        let body = findElement("note-editor-body", in: app)
+        XCTAssertTrue(waitForStableHitTarget(body))
+        body.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: Timeout.standard))
+        body.typeText("Typing beside photos")
+        let expanded = assertEditorStack(in: app, body: body, strip: strip, keyboard: keyboard, name: "photos-expanded")
+
+        let arrow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Attachments'")).firstMatch
+        XCTAssertTrue(arrow.waitForExistence(timeout: Timeout.standard))
+        arrow.tap()
+        let collapsed = assertEditorStack(in: app, body: body, strip: strip, keyboard: keyboard, name: "photos-collapsed")
+        XCTAssertGreaterThanOrEqual(expanded.strip - collapsed.strip, 64, "Expanded photos must be shown in full")
+        XCTAssertEqual(collapsed.body - expanded.body, expanded.strip - collapsed.strip, accuracy: 2,
+                       "The editor must receive exactly the height the photos give back")
+
+        arrow.tap()
+        let again = assertEditorStack(in: app, body: body, strip: strip, keyboard: keyboard, name: "photos-re-expanded")
+        XCTAssertEqual(again.body, expanded.body, accuracy: 2)
+        XCTAssertEqual(body.value as? String, "Typing beside photos")
+    }
+
+    private func assertEditorStack(in app: XCUIApplication, body: XCUIElement, strip: XCUIElement,
+                                   keyboard: XCUIElement, name: String) -> (body: CGFloat, strip: CGFloat) {
+        XCTAssertTrue(waitForStableHitTarget(body, keyboard: keyboard))
+        let controls = app.buttons["keyboard-control-overflow-toggle"]
+        XCTAssertTrue(controls.isHittable)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        let frames = "body=\(body.frame) controls=\(controls.frame) strip=\(strip.frame) keyboard=\(keyboard.frame)"
+        print("\(name): \(frames)")
+        XCTAssertGreaterThanOrEqual(body.frame.height, 88, "Too little room to edit: \(frames)")
+        XCTAssertLessThanOrEqual(body.frame.maxY, controls.frame.minY, frames)
+        XCTAssertLessThanOrEqual(controls.frame.maxY, strip.frame.minY, frames)
+        XCTAssertLessThanOrEqual(strip.frame.maxY, keyboard.frame.minY, frames)
+        XCTAssertLessThanOrEqual(keyboard.frame.minY - strip.frame.maxY, 80, "Unused space above the keyboard: \(frames)")
+        return (body.frame.height, strip.frame.height)
+    }
+
     func testNoteEditorTitlePopupAndRedoButtonAreAvailable() throws {
         let app = makeApp()
         app.launch()

@@ -1709,6 +1709,55 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         }
     }
 
+    /// Text narrower than the screen must start at Preview's leading edge. The
+    /// panel fills the width, so unaligned content would sit in its center.
+    func testPreviewAlignsShortTextToTheLeadingEdge() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for width in [CGFloat(390), 1024] {
+            for source in ["Short line.", "Short line.\n\nAnother one.", "> Short quote."] {
+                let window = UIWindow(windowScene: scene)
+                window.overrideUserInterfaceStyle = .light
+                window.frame = CGRect(x: 0, y: 0, width: width, height: 600)
+                window.rootViewController = UIHostingController(rootView: MarkdownPreviewView(source: source).background(.white))
+                window.isHidden = false
+                defer { window.isHidden = true; window.rootViewController = nil }
+                window.layoutIfNeeded()
+                var pending: [UIView] = [window]
+                var found: UIView?
+                while let view = pending.popLast() {
+                    if view is UIContentView, view.accessibilityIdentifier == "markdown-preview-body" { found = view; break }
+                    pending.append(contentsOf: view.subviews)
+                }
+                let document = try XCTUnwrap(found)
+                let frame = document.convert(document.bounds, to: window)
+                XCTAssertEqual(frame.width, width - 32, accuracy: 1)
+                let inset = try XCTUnwrap(leadingInkInset(of: window, in: frame), "Nothing rendered for \(source)")
+                XCTAssertLessThanOrEqual(inset, 4, "Preview text starts \(inset) points in at width \(width): \(source)")
+            }
+        }
+    }
+
+    /// Distance from the region's leading edge to its first visibly dark pixel.
+    private func leadingInkInset(of window: UIWindow, in region: CGRect) throws -> CGFloat? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: region, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let (columns, rows) = (cgImage.width, cgImage.height)
+        var pixels = [UInt8](repeating: 255, count: columns * rows)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: columns, height: rows, bitsPerComponent: 8,
+                                          bytesPerRow: columns, space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: columns, height: rows))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        return (0..<columns).first { x in (0..<rows).contains { pixels[$0 * columns + x] < 200 } }.map { CGFloat($0) }
+    }
+
     /// Preview's plain-text fallback is a panel inside a panel. Neither may
     /// clip the wrapped text or stretch beyond it.
     func testNestedEditorPanelKeepsItsWrappedTextHeight() throws {
