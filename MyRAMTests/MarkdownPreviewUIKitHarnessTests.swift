@@ -848,6 +848,43 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         button.sendActions(for: .primaryActionTriggered)
     }
 
+    // Matches MyRAMUITests.waitForStableHitTarget: the control must be enabled,
+    // hittable and unmoved for one continuous second before it is pressed.
+    private func waitForStableHitTarget(_ identifier: String, label: String) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(10)
+        var previousFrame: CGRect?
+        var stableSince: ContinuousClock.Instant?
+        while clock.now < deadline {
+            let frame = hittableFrame(identifier, label: label)
+            if let frame, frame == previousFrame, let stableSince {
+                if stableSince.duration(to: clock.now) >= .seconds(1) { return }
+            } else {
+                previousFrame = frame
+                stableSince = frame == nil ? nil : clock.now
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw NSError(domain: "Control never became a stable hit target: " + identifier, code: 5)
+    }
+
+    private func hittableFrame(_ identifier: String, label: String) -> CGRect? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let window = scenes.flatMap(\.windows).first(where: { $0.isKeyWindow && !$0.isHidden }) else { return nil }
+        var pending: [UIView] = [window]
+        while let view = pending.popLast() {
+            if view.isHidden || view.alpha <= 0 { continue }
+            if let button = view as? UIButton, button.accessibilityIdentifier == identifier,
+               button.accessibilityLabel == label, button.isEnabled, !button.bounds.isEmpty {
+                let frame = button.convert(button.bounds, to: window)
+                let hit = window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)
+                if hit?.isDescendant(of: button) == true { return frame }
+            }
+            pending.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
     private func newEditor() async throws -> UITextView {
         try await press("notes-topbar-new-note")
         return try await awaitOwnedView(UITextView.self) {
@@ -890,6 +927,7 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         var previous = "Untitled"
         for title in ["Native title verification", "Native title renamed"] {
             // Title editing requires a real input session, not an on-screen keyboard.
+            try await waitForStableHitTarget("edit-note-title", label: previous)
             try await press("edit-note-title", label: previous)
             try await submitName(title, placeholder: "Title", previous: previous == "Untitled" ? "" : previous)
             _ = try await awaitOwnedView(UIButton.self) {
