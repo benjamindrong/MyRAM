@@ -455,7 +455,7 @@ struct MarkdownPreviewView: View {
     private var previewContent: some View {
         VStack(spacing: 0) {
 #if os(iOS)
-            NativeEditorPanel(identifier: "markdown-preview-reminder", fitsProposedWidth: true) {
+            NativeEditorPanel(identifier: "markdown-preview-reminder") {
                 MarkdownPreviewReminder()
             }
 #else
@@ -478,7 +478,7 @@ struct MarkdownPreviewView: View {
     @ViewBuilder
     private var documentSurface: some View {
 #if os(iOS)
-        NativeEditorPanel(identifier: "markdown-preview-body", fitsProposedWidth: true) { previewBody }
+        NativeEditorPanel(identifier: "markdown-preview-body") { previewBody }
 #else
         previewBody
 #endif
@@ -496,7 +496,7 @@ struct MarkdownPreviewView: View {
             }
         case .plainTextFallback(let text):
 #if os(iOS)
-            NativeEditorPanel(identifier: "markdown-preview-fallback", fitsProposedWidth: true) {
+            NativeEditorPanel(identifier: "markdown-preview-fallback") {
                 Text(text).font(.body).textSelection(.enabled)
             }
 #else
