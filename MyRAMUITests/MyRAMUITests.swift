@@ -787,7 +787,9 @@ final class MyRAMUITests: XCTestCase {
         if PHPhotoLibrary.authorizationStatus(for: .readWrite) != .authorized {
             let answered = expectation(description: "Photo access answered")
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in answered.fulfill() }
-            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"]
+            // SpringBoard exposes the alert's button at two levels.
+            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                .alerts.buttons["Allow Full Access"].firstMatch
             XCTAssertTrue(allow.waitForExistence(timeout: 20))
             allow.tap()
             wait(for: [answered], timeout: 20)
