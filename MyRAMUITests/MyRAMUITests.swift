@@ -5,6 +5,8 @@
 //  Created by Benjamin Drong on 10/18/25.
 //
 
+import Photos
+import UIKit
 import XCTest
 
 final class MyRAMUITests: XCTestCase {
@@ -687,6 +689,7 @@ final class MyRAMUITests: XCTestCase {
 
     /// The tightest editor layout: photos expanded while the keyboard is open.
     func testExpandedAttachmentsWithKeyboardKeepEditorUsable() throws {
+        try preparePhotoFixture()
         let app = makeApp()
         app.launch()
         openNewNote(in: app)
@@ -705,8 +708,8 @@ final class MyRAMUITests: XCTestCase {
         let library = app.buttons["Photo Library"]
         XCTAssertTrue(library.waitForExistence(timeout: Timeout.standard))
         library.tap()
-        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
-        XCTAssertTrue(photo.waitForExistence(timeout: 20), "The simulator photo library must offer a photo")
+        let photo = app.images.matching(NSPredicate(format: "label CONTAINS %@", PhotoFixture.year)).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 20), "The picker must offer the fixture photo")
         XCTAssertTrue(waitForStableHitTarget(photo))
         photo.tap()
         let addPhoto = app.buttons["Add"]
@@ -723,6 +726,8 @@ final class MyRAMUITests: XCTestCase {
         XCTAssertTrue(keyboard.waitForExistence(timeout: Timeout.standard))
         body.typeText("Typing beside photos")
         let expanded = assertEditorStack(in: app, body: body, strip: strip, keyboard: keyboard, name: "photos-expanded")
+        XCTAssertGreaterThan(try PhotoFixture.coverage(in: strip.screenshot().image), 0.05,
+                             "The note must show the fixture photo")
 
         let arrow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Attachments'")).firstMatch
         XCTAssertTrue(arrow.waitForExistence(timeout: Timeout.standard))
@@ -736,6 +741,70 @@ final class MyRAMUITests: XCTestCase {
         let again = assertEditorStack(in: app, body: body, strip: strip, keyboard: keyboard, name: "photos-re-expanded")
         XCTAssertEqual(again.body, expanded.body, accuracy: 2)
         XCTAssertEqual(body.value as? String, "Typing beside photos")
+    }
+
+    /// One photo owned by this test. Its fixed future date gives it a unique
+    /// picker label and keeps it newest, whatever else the library holds.
+    private enum PhotoFixture {
+        static let year = "2035"
+        static let date = Date(timeIntervalSince1970: 2_066_731_200) // 2035-06-29 12:00 UTC
+        static let color = UIColor(red: 0, green: 0.8, blue: 0.4, alpha: 1)
+
+        static func image() -> UIImage {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let size = CGSize(width: 400, height: 400)
+            return UIGraphicsImageRenderer(size: size, format: format).image { context in
+                color.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+        }
+
+        /// Share of the image drawn in the fixture's color.
+        static func coverage(in image: UIImage) throws -> Double {
+            let source = try XCTUnwrap(image.cgImage)
+            let (width, height) = (source.width, source.height)
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+                guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                      let context = CGContext(data: buffer.baseAddress, width: width, height: height,
+                                              bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(drawn)
+            let matching = stride(from: 0, to: pixels.count, by: 4).count {
+                pixels[$0] < 40 && abs(Int(pixels[$0 + 1]) - 204) < 30 && abs(Int(pixels[$0 + 2]) - 102) < 30
+            }
+            return Double(matching) / Double(width * height)
+        }
+    }
+
+    /// Add the fixture once per simulator and reuse it afterwards.
+    private func preparePhotoFixture() throws {
+#if targetEnvironment(simulator)
+        if PHPhotoLibrary.authorizationStatus(for: .readWrite) != .authorized {
+            let answered = expectation(description: "Photo access answered")
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in answered.fulfill() }
+            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"]
+            XCTAssertTrue(allow.waitForExistence(timeout: 20))
+            allow.tap()
+            wait(for: [answered], timeout: 20)
+        }
+        XCTAssertEqual(PHPhotoLibrary.authorizationStatus(for: .readWrite), .authorized)
+
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(format: "creationDate == %@", PhotoFixture.date as NSDate)
+        if PHAsset.fetchAssets(with: .image, options: options).count == 0 {
+            try PHPhotoLibrary.shared().performChangesAndWait {
+                PHAssetChangeRequest.creationRequestForAsset(from: PhotoFixture.image()).creationDate = PhotoFixture.date
+            }
+        }
+        XCTAssertEqual(PHAsset.fetchAssets(with: .image, options: options).count, 1)
+#else
+        throw XCTSkip("Never adds a photo to a real device's library.")
+#endif
     }
 
     private func assertEditorStack(in app: XCUIApplication, body: XCUIElement, strip: XCUIElement,
