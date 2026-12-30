@@ -135,42 +135,17 @@ final class EditorSearchHighlighter {
         }
 
         textView.layoutIfNeeded()
-        textView.layoutManager.ensureLayout(for: textView.textContainer)
-        let glyphRange = textView.layoutManager.glyphRange(
-            forCharacterRange: validRange,
-            actualCharacterRange: nil
-        )
-        let emptySelection = NSRange(location: NSNotFound, length: 0)
-        var layerRects: [CGRect] = []
-
-        textView.layoutManager.enumerateEnclosingRects(
-            forGlyphRange: glyphRange,
-            withinSelectedGlyphRange: emptySelection,
-            in: textView.textContainer
-        ) { rect, _ in
-            guard !rect.isEmpty else { return }
-            let paddedRect = rect.insetBy(dx: -2, dy: -1)
-            layerRects.append(EditorSearchHighlightGeometry.layerRect(
-                forTextContainerRect: paddedRect,
-                textContainerInset: textView.textContainerInset
-            ))
+        guard let start = textView.position(from: textView.beginningOfDocument, offset: validRange.location),
+              let end = textView.position(from: start, offset: validRange.length),
+              let textRange = textView.textRange(from: start, to: end) else {
+            return nil
         }
 
-        return layerRects
-    }
-}
-
-enum EditorSearchHighlightGeometry {
-    static func layerRect(
-        forTextContainerRect rect: CGRect,
-        textContainerInset: UIEdgeInsets
-    ) -> CGRect {
-        // TextKit returns glyph enclosing rects in text-container coordinates.
-        // Layers inserted into UITextView.layer live in content coordinates, so
-        // scrolling is handled by the scroll view's bounds instead of this frame.
-        rect.offsetBy(
-            dx: textContainerInset.left,
-            dy: textContainerInset.top
-        )
+        // Selection rects work with TextKit 2 and share the coordinate space of
+        // sublayers of UITextView.layer, so scrolling is handled by the scroll view.
+        return textView.selectionRects(for: textRange)
+            .map(\.rect)
+            .filter { !$0.isEmpty }
+            .map { $0.insetBy(dx: -2, dy: 0) }
     }
 }

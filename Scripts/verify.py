@@ -128,13 +128,16 @@ def choose_simulator(devices_json: str, pinned: str | None) -> tuple[str, bool]:
         if "SimRuntime.iOS-" not in runtime:
             continue
         for d in devices:
-            if (d.get("isAvailable") and ("iPhone" in d.get("name", "") or d.get("name") == "MYRAM_SIMULATOR_ID")
+            # An iPad runs only when named explicitly; the default is always an iPhone.
+            families = ("iPhone", "iPad") if pinned else ("iPhone",)
+            if (d.get("isAvailable") and (any(family in d.get("name", "") for family in families)
+                                          or d.get("name") == "MYRAM_SIMULATOR_ID")
                     and re.fullmatch(r"[0-9a-fA-F-]{36}", d.get("udid", ""))):
                 candidates.append(d)
-    require(candidates, "No existing available iOS iPhone simulator; none will be created")
+    require(candidates, "No existing available iOS simulator; none will be created")
     if pinned:
         chosen = next((d for d in candidates if d["udid"].lower() == pinned.lower()), None)
-        require(chosen is not None, f"Pinned simulator {pinned} is not an available iOS iPhone device")
+        require(chosen is not None, f"Pinned simulator {pinned} is not an available iPhone or iPad simulator")
     else:
         candidates.sort(key=lambda d: (d["state"] != "Booted",
                                        d["name"] != "MYRAM_SIMULATOR_ID",
@@ -1004,7 +1007,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("suite", choices=("ui", "ios", "mac", "all", "acceptance", *PHYSICAL_SUITES), nargs="?", default="ui")
     parser.add_argument("--only", action="append", default=[], metavar="TARGET/CLASS[/TEST]",
                         help="Repeatable exact Xcode test selector for a single suite")
-    parser.add_argument("--simulator", metavar="EXISTING-UDID", help="Use this existing iPhone Simulator UUID")
+    parser.add_argument("--simulator", metavar="EXISTING-UDID", help="Use this existing iPhone or iPad Simulator UUID")
     parser.add_argument("--iphone-udid", metavar="PHYSICAL-ID", help="Pin an eligible physical iOS device")
     parser.add_argument("--evidence-authority", metavar="ABSOLUTE-PATH",
                         help="Canonical /Users/Shared/Dev/Evidence authority (also the default)")

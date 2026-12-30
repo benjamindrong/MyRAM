@@ -248,7 +248,8 @@ enum ChecklistItemEditor {
 
     static func isChecklistLine(at characterIndex: Int, in text: NSString) -> Bool {
         guard text.length > 0 else { return false }
-        let clampedLocation = min(max(characterIndex, 0), max(text.length - 1, 0))
+        // The end of the text belongs to its last line, which is blank after a newline.
+        let clampedLocation = min(max(characterIndex, 0), text.length)
         let lineRangeWithNewline = text.lineRange(for: NSRange(location: clampedLocation, length: 0))
         let lineRange = normalizedLineRange(from: lineRangeWithNewline, in: text)
         guard lineRange.length > 0 else { return false }

@@ -6148,16 +6148,6 @@ final class MyRAMTests: XCTestCase {
         XCTAssertEqual(EditorSearchHighlighter.validHighlightRange(range, textLength: 12), range)
     }
 
-    func testSearchHighlightGeometryConvertsTextContainerRectToLayerCoordinates() {
-        let textContainerRect = CGRect(x: 18, y: 120, width: 42, height: 16)
-        let convertedRect = EditorSearchHighlightGeometry.layerRect(
-            forTextContainerRect: textContainerRect,
-            textContainerInset: UIEdgeInsets(top: 12, left: 20, bottom: 8, right: 10)
-        )
-
-        XCTAssertEqual(convertedRect, CGRect(x: 38, y: 132, width: 42, height: 16))
-    }
-
     func testSearchHighlighterLayerRectsStayStableWhenContentOffsetChanges() throws {
         let textView = searchHighlightTestTextView()
         let range = (textView.text as NSString).range(of: "needle")
@@ -6207,6 +6197,114 @@ final class MyRAMTests: XCTestCase {
         XCTAssertFalse(highlighter.hasActiveHighlight)
     }
 
+    func testChecklistLineIncludesEndOfLastItemButNotBlankLineAfterIt() {
+        XCTAssertTrue(ChecklistItemEditor.isChecklistLine(at: 2, in: "☐\t"))
+        XCTAssertTrue(ChecklistItemEditor.isChecklistLine(at: 6, in: "☐\tMilk"))
+        XCTAssertFalse(ChecklistItemEditor.isChecklistLine(at: 7, in: "☐\tMilk\n"))
+        XCTAssertFalse(ChecklistItemEditor.isChecklistLine(at: 0, in: ""))
+    }
+
+    /// Reading `UITextView.layoutManager` permanently moves the view to TextKit 1
+    /// and leaves a content height too short to scroll to the end of the note.
+    func testTapPlacementKeepsWholeNoteScrollable() async throws {
+        let (window, textView) = try mountedLongNote()
+        defer { window.isHidden = true }
+        let text = textView.text as NSString
+
+        for line in ["Line 1\n", "Line 5\n", "Line 17"] {
+            let start = text.range(of: line).location
+            let position = try XCTUnwrap(textView.position(from: textView.beginningOfDocument, offset: start))
+            let caret = textView.caretRect(for: position)
+            let tapped = EditorTextPlacementResolver.caretRange(
+                forTapLocation: CGPoint(x: caret.minX + 2, y: caret.midY),
+                in: textView
+            )
+            XCTAssertEqual(tapped, NSRange(location: start, length: 0), line)
+        }
+
+        try await assertWholeNoteScrollable(textView)
+    }
+
+    func testSearchHighlightKeepsWholeNoteScrollable() async throws {
+        let (window, textView) = try mountedLongNote()
+        defer { window.isHidden = true }
+        let highlighter = EditorSearchHighlighter()
+
+        highlighter.apply(range: (textView.text as NSString).range(of: "Line 16"), in: textView)
+
+        XCTAssertTrue(highlighter.hasActiveHighlight)
+        try await assertWholeNoteScrollable(textView)
+    }
+
+    func testSearchHighlightCoversExactlyTheMatch() throws {
+        let (window, textView) = try mountedLongNote()
+        defer { window.isHidden = true }
+        let range = (textView.text as NSString).range(of: "5")
+        let start = try XCTUnwrap(textView.position(from: textView.beginningOfDocument, offset: range.location))
+        let end = try XCTUnwrap(textView.position(from: start, offset: range.length))
+        let font = try XCTUnwrap(textView.font)
+
+        let rects = try XCTUnwrap(EditorSearchHighlighter.highlightLayerRects(for: range, in: textView))
+
+        XCTAssertEqual(rects.count, 1)
+        let rect = try XCTUnwrap(rects.first)
+        XCTAssertEqual(rect.minX, textView.caretRect(for: start).minX - 2, accuracy: 2)
+        XCTAssertEqual(rect.maxX, textView.caretRect(for: end).minX + 2, accuracy: 2)
+        XCTAssertEqual(rect.midY, textView.caretRect(for: start).midY, accuracy: 3)
+        XCTAssertEqual(rect.height, font.lineHeight + 2, accuracy: 3)
+    }
+
+    /// Keeps the fallback from returning through new editor code.
+    func testEditorSourcesNeverRequestTextKit1LayoutManager() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        var scanned = 0
+        for folder in ["MyRAM/Views", "MyRAM/Markdown"] {
+            let directory = root.appendingPathComponent(folder)
+            guard FileManager.default.fileExists(atPath: directory.path) else {
+                throw XCTSkip("Sources are only readable from the simulator host")
+            }
+            let files = try XCTUnwrap(FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil))
+            for case let file as URL in files where file.pathExtension == "swift" {
+                scanned += 1
+                let source = try String(contentsOf: file, encoding: .utf8)
+                XCTAssertFalse(source.contains(".layoutManager"),
+                               "\(file.lastPathComponent) moves the editor to TextKit 1 and breaks scrolling")
+            }
+        }
+        XCTAssertGreaterThan(scanned, 10)
+    }
+
+    /// The real editor view, sized like an iPhone editor with the keyboard open.
+    private func mountedLongNote() throws -> (UIWindow, UITextView) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        let textView = EditorTextViewFactory.makeEditorTextView(
+            backgroundColor: .systemBackground, textColor: .label, tintColor: nil
+        )
+        textView.frame = CGRect(x: 16, y: 200, width: 358, height: 260)
+        controller.view.addSubview(textView)
+        textView.attributedText = NSAttributedString(
+            string: "👨‍👩‍👧 " + (1...17).map { "Line \($0)" }.joined(separator: "\n"),
+            attributes: textView.typingAttributes
+        )
+        controller.view.layoutIfNeeded()
+        XCTAssertGreaterThan(textView.contentSize.height, textView.bounds.height * 1.5)
+        return (window, textView)
+    }
+
+    private func assertWholeNoteScrollable(_ textView: UITextView,
+                                           file: StaticString = #filePath, line: UInt = #line) async throws {
+        textView.setNeedsLayout()
+        textView.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(textView.textLayoutManager, "The editor fell back to TextKit 1", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(textView.contentSize.height,
+                                    textView.caretRect(for: textView.endOfDocument).maxY - 1, file: file, line: line)
+    }
+
     private func searchHighlightTestTextView() -> UITextView {
         let textView = UITextView(frame: CGRect(x: 0, y: 0, width: 220, height: 120))
         textView.font = .systemFont(ofSize: 17)
@@ -6224,7 +6322,6 @@ final class MyRAMTests: XCTestCase {
         Ninth line filler
         """
         textView.layoutIfNeeded()
-        textView.layoutManager.ensureLayout(for: textView.textContainer)
         return textView
     }
 

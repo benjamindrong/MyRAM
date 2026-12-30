@@ -108,6 +108,48 @@
           "reason": "Host-independent dispatch regression for the editor-height scope; no application or installed Mac input."
         }
       ]
+    },
+    {
+      "target": "25f6f5c2d58f5b2d6318f66e9c78e02d6d089600",
+      "source": "Editor scrolling remediation: the iOS editor no longer falls back to TextKit 1 after a tap or search. Proposed for review with the PR; no native acceptance is waived or certified by this record.",
+      "changes": [
+        {
+          "path": "MyRAM.xcodeproj/project.pbxproj",
+          "before": "100644 blob f4a4055d15cc6db8d3a38d52198cb2c7c4492067",
+          "after": "100644 blob aa6c5bf292dfba3f8394ae5eb40278f4233cbaef",
+          "reason": "Only raise every target to version 1.0.3 build 4; no sources, signing, dependencies, schemes or editor configuration changed."
+        },
+        {
+          "path": "MyRAM/Views/Editor/EditorChecklistRendering.swift",
+          "before": "100644 blob 9ffe8523e215d05646ebadc09922bf9257fa9298",
+          "after": "100644 blob db918050050c06e26dedae63bfdf98ccb556dc22",
+          "reason": "The end of the text now counts as part of its last line when deciding whether a tapped line is a checklist item; rendering and toggling are unchanged. Classified installed-editor requirement remains mandatory."
+        },
+        {
+          "path": "MyRAM/Views/Editor/EditorSearchHighlighting.swift",
+          "before": "100644 blob 99e4b51e7c1cfe4c6fe1ecc9ab70e7e844492488",
+          "after": "100644 blob 97dcf5d9dcbe801d94277edf77c2cf8b92575de3",
+          "reason": "Highlight rectangles come from UITextView selection rects instead of the TextKit 1 layout manager. Classified installed-editor requirement remains mandatory."
+        },
+        {
+          "path": "MyRAM/Views/Editor/EditorTextPlacementResolver.swift",
+          "before": "100644 blob cf47b7bd0bd95ec0fed0fc9059c395ffd0817bba",
+          "after": "100644 blob 51309b49c0afd7bd47ba8a9d098194c034addba1",
+          "reason": "Tap placement uses UITextInput instead of the TextKit 1 layout manager. Classified installed-editor requirement remains mandatory."
+        },
+        {
+          "path": "MyRAM/Views/NoteEditorView.swift",
+          "before": "100644 blob 09abc12755881ab6e7048fa20ab5dd7db850f077",
+          "after": "100644 blob e390f47607c46a3aa527e558c6a9a0a5f0a468f7",
+          "reason": "The checklist tap handler finds the tapped line through the shared resolver instead of the TextKit 1 layout manager. Classified installed-editor requirement remains mandatory."
+        },
+        {
+          "path": "MyRAMTests/MyRAMTests.swift",
+          "before": "100644 blob f3185b49d6ccc3c473b832c5a3471dee057e791e",
+          "after": "100644 blob b7afb35e9da528998412e1381b732510961c67c7",
+          "reason": "iOS-hosted tests only: scrolling after a tap or search, highlight placement, checklist line ends and a source guard; one test of removed geometry deleted."
+        }
+      ]
     }
   ]
 }
