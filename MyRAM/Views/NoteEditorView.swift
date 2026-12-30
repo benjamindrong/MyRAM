@@ -3666,22 +3666,14 @@ struct SelectableTextView: UIViewRepresentable {
                   let textView = textView else { return }
 
             let locationInView = recognizer.location(in: textView)
-            let location = CGPoint(
-                x: locationInView.x - textView.textContainerInset.left,
-                y: locationInView.y - textView.textContainerInset.top
-            )
+            let gutterX = locationInView.x - textView.textContainerInset.left
+            guard gutterX >= 0,
+                  gutterX <= ChecklistItemEditor.gutterTapWidth else { return }
 
-            guard location.x >= 0,
-                  location.x <= ChecklistItemEditor.gutterTapWidth else { return }
-
-            let layoutManager = textView.layoutManager
-            let container = textView.textContainer
-            let characterIndex = layoutManager.characterIndex(
-                for: location,
-                in: container,
-                fractionOfDistanceBetweenInsertionPoints: nil
-            )
-            guard characterIndex < textView.attributedText.length else { return }
+            let characterIndex = EditorTextPlacementResolver.caretRange(
+                forTapLocation: locationInView,
+                in: textView
+            ).location
             guard ChecklistItemEditor.isChecklistLine(
                 at: characterIndex,
                 in: textView.attributedText.string as NSString

@@ -828,6 +828,112 @@ final class MyRAMUITests: XCTestCase {
         return (body.frame.height, strip.frame.height)
     }
 
+    /// Tapping the first letters of a line once left the editor unable to stay
+    /// scrolled: the text sprang back to the top and hid the end of the note.
+    func testTappingFirstLetterKeepsEndOfNoteReachable() throws {
+        let app = makeApp()
+        app.launch()
+        let (body, keyboard, text) = openLongNote(in: app)
+
+        for _ in 0..<3 { drag(body, from: 0.15, to: 0.9) }
+        body.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 20, dy: 24)).tap()
+
+        assertEndOfNoteReachable(in: app, body: body, keyboard: keyboard, text: text, name: "first-letter-tap")
+    }
+
+    func testSearchingKeepsEndOfNoteReachable() throws {
+        let app = makeApp()
+        app.launch()
+        let (body, keyboard, text) = openLongNote(in: app)
+
+        let search = app.buttons["topbar-search-note"]
+        XCTAssertTrue(waitForStableHitTarget(search))
+        search.tap()
+        // Opening search focuses its field, so type without tapping it.
+        XCTAssertTrue(waitForStableHitTarget(app.textFields["current-note-search-field"], keyboard: keyboard))
+        app.typeText("Line 9")
+        let next = app.buttons["current-note-search-next"]
+        XCTAssertTrue(waitForStableHitTarget(next))
+        next.tap()
+        XCTAssertTrue(waitForStableHitTarget(body))
+        attachScreen(named: "search-highlight")
+        app.buttons["current-note-search-close"].tap()
+        body.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.3)).tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: Timeout.standard))
+
+        assertEndOfNoteReachable(in: app, body: body, keyboard: keyboard, text: text, name: "search")
+    }
+
+    /// A note that fits the editor only while the keyboard is hidden.
+    private func openLongNote(in app: XCUIApplication) -> (body: XCUIElement, keyboard: XCUIElement, text: String) {
+        openNewNote(in: app)
+        let body = findElement("note-editor-body", in: app)
+        XCTAssertTrue(waitForStableHitTarget(body))
+        body.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: Timeout.standard))
+        let text = (1...17).map { "Line \($0)" }.joined(separator: "\n")
+        body.typeText(text)
+        XCTAssertTrue(waitForStableHitTarget(body, keyboard: keyboard))
+        return (body, keyboard, text)
+    }
+
+    private func assertEndOfNoteReachable(in app: XCUIApplication, body: XCUIElement, keyboard: XCUIElement,
+                                          text: String, name: String) {
+        XCTAssertTrue(waitForStableHitTarget(body, keyboard: keyboard))
+        for _ in 0..<3 { drag(body, from: 0.9, to: 0.1) }
+        XCTAssertTrue(waitForStableHitTarget(body, keyboard: keyboard))
+        attachScreen(named: "end-of-note-after-\(name)")
+
+        // Typing into the bottom row proves which line is really on screen.
+        body.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.94)).tap()
+        XCTAssertTrue(waitForStableHitTarget(body, keyboard: keyboard))
+        app.typeText("end")
+        XCTAssertEqual(body.value as? String, text + "end")
+    }
+
+    private func attachScreen(named name: String) {
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    func testTappingChecklistBoxTogglesItsLine() throws {
+        let app = makeApp()
+        app.launch()
+        openNewNote(in: app)
+        let body = findElement("note-editor-body", in: app)
+        XCTAssertTrue(waitForStableHitTarget(body))
+        body.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: Timeout.standard))
+        body.typeText("Milk")
+        let checklist = app.buttons["keyboard-control-checklist"]
+        XCTAssertTrue(waitForStableHitTarget(checklist, keyboard: keyboard))
+        checklist.tap()
+        let box = body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 20, dy: 24))
+        for mark: Unicode.Scalar in ["☐", "☑", "☐"] {
+            // The checked glyph carries a variation selector, so compare scalars.
+            let shown = XCTNSPredicateExpectation(predicate: NSPredicate { element, _ in
+                let value = (element as? XCUIElement)?.value as? String ?? ""
+                return value.unicodeScalars.first == mark && value.hasSuffix("Milk")
+            }, object: body)
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: Timeout.standard), .completed,
+                           "Expected \(mark), found \(String(describing: body.value))")
+            XCTAssertTrue(waitForStableHitTarget(body, keyboard: keyboard))
+            box.tap()
+        }
+    }
+
+    private func drag(_ element: XCUIElement, from start: CGFloat, to end: CGFloat) {
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: start))
+            .press(forDuration: 0.05,
+                   thenDragTo: element.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: end)),
+                   withVelocity: .default, thenHoldForDuration: 0.3)
+    }
+
     func testNoteEditorTitlePopupAndRedoButtonAreAvailable() throws {
         let app = makeApp()
         app.launch()
