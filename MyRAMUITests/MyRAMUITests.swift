@@ -873,7 +873,11 @@ final class MyRAMUITests: XCTestCase {
         body.tap()
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: Timeout.standard))
-        let text = (1...17).map { "Line \($0)" }.joined(separator: "\n")
+        XCTAssertTrue(waitForStableHitTarget(body, keyboard: keyboard))
+        // Lines are at most 28 points apart. Half again as much text as fits
+        // keeps the end off screen on every device.
+        let count = max(17, Int((body.frame.height / 28 * 1.5).rounded(.up)))
+        let text = (1...count).map { "Line \($0)" }.joined(separator: "\n")
         body.typeText(text)
         XCTAssertTrue(waitForStableHitTarget(body, keyboard: keyboard))
         return (body, keyboard, text)
@@ -913,17 +917,44 @@ final class MyRAMUITests: XCTestCase {
         let checklist = app.buttons["keyboard-control-checklist"]
         XCTAssertTrue(waitForStableHitTarget(checklist, keyboard: keyboard))
         checklist.tap()
-        let box = body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 20, dy: 24))
-        for mark: Unicode.Scalar in ["☐", "☑", "☐"] {
+        assertTapping(CGVector(dx: 20, dy: 24), togglesLine: 0, endingIn: "Milk", of: body, keyboard: keyboard)
+    }
+
+    /// Between an empty last box and the caret, the closest text is the end of the note.
+    func testTappingEmptyLastChecklistBoxTogglesIt() throws {
+        let app = makeApp()
+        app.launch()
+        openNewNote(in: app)
+        let body = findElement("note-editor-body", in: app)
+        XCTAssertTrue(waitForStableHitTarget(body))
+        body.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: Timeout.standard))
+        body.typeText("Milk\n")
+        let checklist = app.buttons["keyboard-control-checklist"]
+        XCTAssertTrue(waitForStableHitTarget(checklist, keyboard: keyboard))
+        checklist.tap()
+        assertTapping(CGVector(dx: 38, dy: 52), togglesLine: 1, endingIn: "", of: body, keyboard: keyboard)
+    }
+
+    /// Taps a new, unchecked box twice and expects it to be checked, then unchecked.
+    private func assertTapping(_ box: CGVector, togglesLine line: Int, endingIn text: String,
+                               of body: XCUIElement, keyboard: XCUIElement) {
+        let target = body.coordinate(withNormalizedOffset: .zero).withOffset(box)
+        for (step, mark) in (["☐", "☑", "☐"] as [Unicode.Scalar]).enumerated() {
+            if step > 0 {
+                XCTAssertTrue(waitForStableHitTarget(body, keyboard: keyboard))
+                target.tap()
+            }
             // The checked glyph carries a variation selector, so compare scalars.
             let shown = XCTNSPredicateExpectation(predicate: NSPredicate { element, _ in
-                let value = (element as? XCUIElement)?.value as? String ?? ""
-                return value.unicodeScalars.first == mark && value.hasSuffix("Milk")
+                let lines = ((element as? XCUIElement)?.value as? String ?? "").components(separatedBy: "\n")
+                return lines.count == line + 1 && lines[line].unicodeScalars.first == mark
+                    && lines[line].hasSuffix(text)
             }, object: body)
             XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: Timeout.standard), .completed,
                            "Expected \(mark), found \(String(describing: body.value))")
-            XCTAssertTrue(waitForStableHitTarget(body, keyboard: keyboard))
-            box.tap()
+            attachScreen(named: "checklist-step-\(step)")
         }
     }
 

@@ -372,6 +372,15 @@ class NativeVerifierTests(unittest.TestCase):
         with self.assertRaises(v.VerificationError):
             v.choose_simulator(json.dumps(devices), "33333333-3333-3333-3333-333333333333")
 
+    def test_ipad_simulator_runs_only_when_pinned(self):
+        ipad = "44444444-4444-4444-4444-444444444444"
+        phone = "11111111-1111-1111-1111-111111111111"
+        devices = {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+            {"name": "iPad Air 11-inch", "udid": ipad, "isAvailable": True, "state": "Booted"},
+            {"name": "iPhone 17 Pro", "udid": phone, "isAvailable": True, "state": "Shutdown"}]}}
+        self.assertEqual(v.choose_simulator(json.dumps(devices), None), (phone, False))
+        self.assertEqual(v.choose_simulator(json.dumps(devices), ipad), (ipad, True))
+
     def test_physical_iphone_selection_never_uses_simulators_or_ineligible_devices(self):
         inventory = """
         Available destinations for the "MyRAM" scheme:
