@@ -662,6 +662,19 @@ class NativeVerifierTests(unittest.TestCase):
                                   "11111111-1111-1111-1111-111111111111", selectors, {})
 
 
+    def test_ui_runs_start_without_a_photo_permission_left_by_an_earlier_run(self):
+        root = Path(__file__).resolve().parents[1]
+        identity = json.loads((root / "myram-automated-test-identities.json").read_text())
+        self.assertEqual(v.UI_RUNNER, identity["ios"]["ui_test_bundle_identifier"] + ".xctrunner")
+        absent = subprocess.CompletedProcess([], 1, "", "not installed")
+        for suite, expected in (("ui", [["xcrun", "simctl", "privacy", "SIM", "reset", "photos", v.UI_RUNNER]]),
+                                ("ios", [])):
+            commands = []
+            evidence = type("E", (), {"run": lambda self, name, command, **kw: commands.append(command)})()
+            with patch.object(v.subprocess, "run", return_value=absent):
+                v.reset_automated_app(evidence, "SIM", suite, {})
+            self.assertEqual(commands, expected)
+
     def test_profile_is_isolated_from_all_registered_profiles(self):
         root = Path(__file__).resolve().parents[1]
         profiles = [json.loads(p.read_text()) for p in root.glob("*verification-identities.json")]

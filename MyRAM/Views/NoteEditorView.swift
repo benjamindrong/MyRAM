@@ -314,7 +314,9 @@ struct NoteEditorView: View {
 
     private var editorChromeContent: some View {
         editorContent
-            .padding()
+            .padding([.horizontal, .top])
+            // The safe area or keyboard already insets the bottom controls.
+            .padding(.bottom, 8)
             .background(editorChromeStyle.editorBackgroundColor.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .top) {
@@ -2967,7 +2969,7 @@ private struct AttachmentThumbnail: View {
     }
 }
 
-private struct AttachmentStrip: View {
+struct AttachmentStrip: View {
     let attachments: [NotePhotoAttachment]
     @Binding var isExpanded: Bool
     let backgroundColor: Color
@@ -5093,9 +5095,12 @@ struct NativeEditorButton<Label: View>: UIViewRepresentable {
     }
 }
 
+/// Hosts editor chrome at the proposed width and its content's own height.
+/// A hosted content view otherwise accepts any height it is offered, so a panel
+/// would split the spare height with the flexible editor beside it. Sizing is
+/// deliberately not optional: no panel can compete with the editor for space.
 struct NativeEditorPanel<Content: View>: UIViewRepresentable {
     let identifier: String
-    var fitsProposedWidth = false
     @ViewBuilder let content: () -> Content
 
     func makeUIView(context: Context) -> UIView {
@@ -5109,7 +5114,7 @@ struct NativeEditorPanel<Content: View>: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
-        guard fitsProposedWidth, let width = proposal.width, width.isFinite else { return nil }
+        guard let width = proposal.width, width.isFinite else { return nil }
         guard width > 0 else { return .zero }
         // Measure hosted SwiftUI content at the allocated width, not its
         // unconstrained intrinsic width. Preserve the full wrapped height.

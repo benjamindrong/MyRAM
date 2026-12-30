@@ -36,6 +36,7 @@ DEPENDENCY = "benjamindrong/NearbySyncCore"
 PROFILE = "automated"
 SIMULATOR_ENV = "MYRAM_SIMULATOR_ID"
 IDENTITY = "com.northsignalstudio.myram.automated.verification"
+UI_RUNNER = "com.northsignalstudio.myram.automated.tests.uitests.xctrunner"
 PHYSICAL_PROFILE = "myr371"
 PHYSICAL_IOS_ID = "com.northsignalstudio.myram.myr371.transport.verification"
 PHYSICAL_MAC_ID = "com.northsignalstudio.myram.mac.myr371.transport.verification"
@@ -538,6 +539,10 @@ def xcode_phase(evidence: Evidence, root: Path, scratch: Path, suite: str,
 
 
 def reset_automated_app(evidence: Evidence, simid: str, suite: str, env: dict[str, str]) -> None:
+    if suite == "ui":
+        # An interrupted run can leave photo access denied, which would block every later run.
+        evidence.run("ui-reset-photo-permission",
+                     ["xcrun", "simctl", "privacy", simid, "reset", "photos", UI_RUNNER], env=env)
     # Only the repository-owned automated profile is disposable; all other identities are excluded.
     probe = subprocess.run(["xcrun", "simctl", "get_app_container", simid, IDENTITY, "app"],
                            text=True, capture_output=True, check=False)

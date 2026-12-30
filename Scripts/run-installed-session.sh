@@ -147,22 +147,24 @@ PYJOURNAL
 }
 focus=${MYRAM_INSTALLED_FOCUS:-all}
 case "$focus" in
-  all|controls|inline|keyboard-remediation) printf '%s\n' "$focus" > "$run/manifests/test-scope.txt" ;;
+  all|controls|inline|keyboard-remediation|editor-height) printf '%s\n' "$focus" > "$run/manifests/test-scope.txt" ;;
   *) exit 2 ;;
 esac
 captured_ready=false
 scenarios=(testInstalledInlineHeadingAndList testInstalledInlineTable
-  testInstalledAccessibleFormatting testInstalledKeyboardDismissal testInstalledOfflineWrite testInstalledOfflineRead testInstalledOfflineRecovered
+  testInstalledAccessibleFormatting testInstalledKeyboardDismissal testInstalledEditorFillsAvailableHeight testInstalledEditorPanelsKeepTheirContentHeight testInstalledOfflineWrite testInstalledOfflineRead testInstalledOfflineRecovered
   testInstalledHeadingAndList testInstalledNestedList testInstalledPreviewSearchAndSelection testInstalledRapidToggle
   testInstalledNewNoteAndTitles testInstalledFolderRename testInstalledListDiagnostics testInstalledEditorDiagnostics
   testInstalledFormattingOverflow testInstalledRenderedPreview testInstalledCapturedWrite testInstalledCapturedRead)
 if [[ "$focus" == keyboard-remediation ]]; then
   scenarios=(testInstalledNewNoteAndTitles testInstalledKeyboardDismissal)
+elif [[ "$focus" == editor-height ]]; then
+  scenarios=(testInstalledEditorFillsAvailableHeight testInstalledEditorPanelsKeepTheirContentHeight)
 fi
 for scenario in "${scenarios[@]}"; do
   if [[ "$focus" == inline && "$scenario" != testInstalledInline* ]]; then continue; fi
   if [[ "$focus" == controls ]]; then
-    case "$scenario" in testInstalledKeyboardDismissal|testInstalledRapidToggle) continue ;; esac
+    case "$scenario" in testInstalledKeyboardDismissal|testInstalledEditorFillsAvailableHeight|testInstalledRapidToggle) continue ;; esac
   fi
   config="$unit_config"
   if [[ "$scenario" == testInstalledOffline* ]]; then config="$products/offline.xctestrun"; fi
@@ -243,7 +245,7 @@ PYCASE
   fi
   printf 'PASS: %s\n' "$scenario"
 done
-if [[ "$focus" == inline || "$focus" == keyboard-remediation ]]; then exit 0; fi
+if [[ "$focus" == inline || "$focus" == keyboard-remediation || "$focus" == editor-height ]]; then exit 0; fi
 if [[ "$focus" == all ]]; then
 python3 -c 'import subprocess,sys; sys.exit(subprocess.run(sys.argv[1:],timeout=150).returncode)' \
   xcodebuild test-without-building -xctestrun "$unit_config" -destination "platform=iOS Simulator,id=$device" \

@@ -66,6 +66,48 @@
           "reason": "Host-independent shell dispatch regression fixtures for timeout, invalid result and exact diagnostic scope; no application or installed Mac input."
         }
       ]
+    },
+    {
+      "target": "629c287d2774f37ec30343738517e802c0e3157c",
+      "source": "Editor height remediation: iOS editor panels take content height and the note body receives the rest. Proposed for review with the PR; no native acceptance is waived or certified by this record.",
+      "changes": [
+        {
+          "path": "MyRAM.xcodeproj/project.pbxproj",
+          "before": "100644 blob 8cc0b3cc1d72e41d34646b2955ba17bd24a936f6",
+          "after": "100644 blob f4a4055d15cc6db8d3a38d52198cb2c7c4492067",
+          "reason": "Only raise every target to version 1.0.2 build 3; no sources, signing, dependencies, schemes or editor configuration changed."
+        },
+        {
+          "path": "MyRAM/Markdown/MarkdownPreview.swift",
+          "before": "100644 blob df98e3ae1d7cc422f5dbfc3c0619c41cb0716268",
+          "after": "100644 blob c8d4e264a823adc23a3c30ca0973215e588db2e7",
+          "reason": "Drop the removed opt-in sizing argument at three iOS-only call sites and align iOS Preview content to the leading edge inside its panel; the Mac branch is unchanged. Shared-file acceptance classification remains mandatory."
+        },
+        {
+          "path": "MyRAM/Views/NoteEditorView.swift",
+          "before": "100644 blob ef8c6a8c7ad1ca8ed4db9253de60e1bbdba25794",
+          "after": "100644 blob 09abc12755881ab6e7048fa20ab5dd7db850f077",
+          "reason": "Every native editor panel now takes its content height at the proposed width, so the controls cannot claim the editor's spare height; bottom padding is 8 points. The attachments strip is internal rather than private so tests can host it. Classified installed-editor requirement remains mandatory."
+        },
+        {
+          "path": "MyRAMTests/MarkdownPreviewUIKitHarnessTests.swift",
+          "before": "100644 blob 97cfa8bf308fb20eb5313a2501e00c0fdcda5c93",
+          "after": "100644 blob f505a5ff8294ff611106a82d69b906d895c9acef",
+          "reason": "iOS-hosted tests only: add installed editor-height and every-panel sizing scenarios plus ordinary panel sizing and Preview alignment regressions; existing scenarios unchanged."
+        },
+        {
+          "path": "Scripts/run-installed-session.sh",
+          "before": "100644 blob 68dd4cd81f5c87e99042891419aaa33bb8b32522",
+          "after": "100644 blob 34ba9adc84e5af23066019cefbcdd5d473b422c0",
+          "reason": "Add the two editor sizing scenarios to full iPhone/iPad acceptance and expose them as one diagnostic scope; no existing scenario removed."
+        },
+        {
+          "path": "Scripts/tests/test_installed_editor_fail_fast.py",
+          "before": "100644 blob fd190a58675cb432d9e5a54311d54ba94dec435a",
+          "after": "100644 blob 7817a7436d949db8ae8b186052a727e6e67d8676",
+          "reason": "Host-independent dispatch regression for the editor-height scope; no application or installed Mac input."
+        }
+      ]
     }
   ]
 }

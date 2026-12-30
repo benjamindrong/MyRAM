@@ -1,3 +1,5 @@
+import SwiftData
+import SwiftUI
 import UIKit
 import XCTest
 @testable import MyRAM
@@ -146,6 +148,26 @@ private final class MarkdownPreviewUIKitSyncHarness {
             return .deferred(DeferredRichTextContentEncoder { nil })
         case .replace(let data):
             return .immediate(data)
+        }
+    }
+}
+
+@MainActor
+private final class AttachmentExpansion: ObservableObject {
+    @Published var isExpanded = false
+}
+
+private struct AttachmentPanelHarness: View {
+    @ObservedObject var expansion: AttachmentExpansion
+    let attachments: [NotePhotoAttachment]
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Color.clear
+            NativeEditorPanel(identifier: "note-attachments") {
+                AttachmentStrip(attachments: attachments, isExpanded: $expansion.isExpanded,
+                                backgroundColor: .gray, onOpen: { _ in }, onDelete: { _ in })
+            }
         }
     }
 }
@@ -1125,6 +1147,281 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
         }
     }
 
+    // The body editor must own every point between the Edit/Preview selector
+    // and the bottom controls, and the controls must rest on the keyboard or,
+    // when it is hidden, on the bottom safe area.
+    func testInstalledEditorFillsAvailableHeight() async throws {
+        let editor = try await newEditor()
+        let window = try XCTUnwrap(editor.window)
+        let surface = try controllerSurface(containing: editor, window: window)
+        // On iPad the editor is a centered sheet, whose own guide ends at the
+        // sheet. Only the window's root view tells a keyboard from that space.
+        let root = try XCTUnwrap(window.rootViewController?.view)
+        let guide = root.keyboardLayoutGuide
+        let originalFollowsUndockedKeyboard = guide.followsUndockedKeyboard
+        guide.followsUndockedKeyboard = true
+        let tracker = addKeyboardTracker(to: root)
+        defer {
+            tracker.removeFromSuperview()
+            guide.followsUndockedKeyboard = originalFollowsUndockedKeyboard
+        }
+
+        window.endEditing(true)
+        try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Editor opened")
+        try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "keyboard-hidden")
+
+        try await press("keyboard-control-overflow-toggle", label: "Show Formatting")
+        _ = try await requireElement("keyboard-control-overflow-panel", in: surface)
+        try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "formatting-open")
+        try await press("keyboard-control-overflow-toggle", label: "Hide Formatting")
+        try await waitUntil { self.ownedElement("keyboard-control-overflow-panel", in: surface) == nil }
+
+        XCTAssertTrue(editor.becomeFirstResponder())
+        editor.insertText(Array(repeating: "A line of note text", count: 80).joined(separator: "\n"))
+        try await requireSoftwareKeyboard(true, tracker: tracker, in: window, phase: "Editor focused")
+        try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "keyboard-visible")
+
+        XCTAssertTrue(editor.resignFirstResponder())
+        try await requireSoftwareKeyboard(false, tracker: tracker, in: window, phase: "Editor dismissed")
+        try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "keyboard-dismissed")
+
+        // Starting to edit on the lowest visible line must not leave the
+        // insertion point behind the keyboard once the editor shrinks.
+        editor.setContentOffset(.zero, animated: false)
+        let lowest = try XCTUnwrap(editor.closestPosition(to: CGPoint(x: 40, y: editor.bounds.height - 30)))
+        editor.selectedTextRange = editor.textRange(from: lowest, to: lowest)
+        XCTAssertTrue(editor.becomeFirstResponder())
+        try await requireSoftwareKeyboard(true, tracker: tracker, in: window, phase: "Editor refocused")
+        try await requireEditorFillsHeight(editor, in: surface, tracker: tracker, phase: "low-line-focused")
+        let caret = editor.caretRect(for: try XCTUnwrap(editor.selectedTextRange).start)
+        XCTAssertTrue(editor.bounds.contains(CGPoint(x: caret.midX, y: caret.midY)),
+                      "Insertion point hidden: caret=\(caret), visible=\(editor.bounds)")
+    }
+
+    // Every NativeEditorPanel in the editor, in every combination the editor can
+    // show: each takes exactly its content's height, panels neither overlap nor
+    // leave gaps, and the note body or Preview owns the remainder.
+    func testInstalledEditorPanelsKeepTheirContentHeight() async throws {
+        let container = try ModelContainer(
+            for: Schema(MyRAMModelRegistry.models),
+            configurations: ModelConfiguration("EditorPanels-\(UUID().uuidString)",
+                                               schema: Schema(MyRAMModelRegistry.models), isStoredInMemoryOnly: true)
+        )
+        let vm = NotesViewModel(
+            context: container.mainContext,
+            syncConflictStore: SyncConflictStore(fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("EditorPanels-\(UUID().uuidString).json")),
+            pendingIncomingBatchQueueFileURL: nil,
+            pendingLocalConvergenceBatchQueueFileURL: nil,
+            resumesPendingConvergenceOnInit: false
+        )
+        let note = try XCTUnwrap(vm.createNewNote())
+        note.content = Array(repeating: "A long line of note text that wraps in a narrow editor.", count: 60)
+            .joined(separator: "\n\n")
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 60)).image {
+            UIColor.systemTeal.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 80, height: 60))
+        }
+        for _ in 0..<3 { vm.addPhotoAttachment(to: note, imageData: try XCTUnwrap(photo.jpegData(compressionQuality: 0.8))) }
+
+        let defaults = UserDefaults.standard
+        let originalStyle = defaults.object(forKey: "editorChromeStyle")
+        defer { defaults.set(originalStyle, forKey: "editorChromeStyle") }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let portrait = CGSize(width: 390, height: 760)
+        let cases = EditorChromeStyle.allCases.map { (portrait, $0) } + [
+            (CGSize(width: 580, height: 660), .standard),   // iPad sheet
+            (CGSize(width: 1024, height: 1290), .standard), // iPad full height
+        ]
+        for (size, style) in cases {
+            defaults.set(style.rawValue, forKey: "editorChromeStyle")
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(origin: .zero, size: size)
+            window.rootViewController = UIHostingController(rootView: NoteEditorView(vm: vm, note: note, onNewNote: { _ in }))
+            window.isHidden = false
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let surface = try XCTUnwrap(window.rootViewController?.view)
+            let name = "\(style.rawValue)-\(Int(size.width))x\(Int(size.height))"
+
+            try await requirePanelsFit(surface, preview: false, panels: ["keyboard-control-bar", "note-attachments"], phase: name + "-photos-collapsed")
+            try tap("keyboard-control-overflow-toggle", in: surface)
+            let all = ["keyboard-control-overflow-panel", "keyboard-control-bar", "note-attachments"]
+            try await requirePanelsFit(surface, preview: false, panels: all, phase: name + "-formatting")
+            try tap("keyboard-control-overflow-toggle", in: surface)
+
+            let picker = try await awaitOwnedView(UISegmentedControl.self) { $0.isDescendant(of: surface) }
+            picker.selectedSegmentIndex = 1
+            picker.sendActions(for: .valueChanged)
+            try await requirePanelsFit(surface, preview: true, panels: ["note-attachments"], phase: name + "-preview")
+            picker.selectedSegmentIndex = 0
+            picker.sendActions(for: .valueChanged)
+            try await requirePanelsFit(surface, preview: false, panels: ["keyboard-control-bar", "note-attachments"], phase: name + "-returned-to-edit")
+
+            // The disclosure arrow is SwiftUI-only, so drive the real strip in
+            // the same panel through the binding the editor gives it.
+            let expansion = AttachmentExpansion()
+            window.rootViewController = UIHostingController(rootView: AttachmentPanelHarness(
+                expansion: expansion, attachments: note.photoAttachments
+            ).ignoresSafeArea())
+            var heights = [CGFloat]()
+            for expanded in [false, true, false] {
+                expansion.isExpanded = expanded
+                var stableSince = ContinuousClock.now
+                var previous: [CGFloat] = []
+                do {
+                    try await waitUntil {
+                        window.layoutIfNeeded()
+                        guard let root = window.rootViewController?.view,
+                              let panel = self.editorPanel("note-attachments", in: root) else { return false }
+                        let fitted = panel.systemLayoutSizeFitting(
+                            CGSize(width: panel.bounds.width, height: UIView.layoutFittingCompressedSize.height),
+                            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+                        ).height
+                        let current = [panel.bounds.height, fitted, panel.convert(panel.bounds, to: window).maxY]
+                        if current != previous { (previous, stableSince) = (current, .now) }
+                        return abs(current[0] - fitted) <= 1 && abs(current[2] - size.height) <= 1
+                            && stableSince.duration(to: .now) >= .milliseconds(500)
+                    }
+                } catch {
+                    print("\(name)-attachments expanded=\(expanded): panels do not fit; height/fitted/bottom=\(previous)")
+                    throw error
+                }
+                heights.append(previous[0])
+            }
+            print("\(name)-attachments collapsed/expanded/collapsed: fits Optional(\(heights))")
+            // An expanded strip shows its 64-point thumbnails in full.
+            XCTAssertGreaterThanOrEqual(heights[1] - heights[0], 64)
+            XCTAssertEqual(heights[2], heights[0], accuracy: 1)
+        }
+    }
+
+    private func editorPanel(_ id: String, in surface: UIView) -> UIView? {
+        var pending = [surface]
+        while let view = pending.popLast() {
+            if view.isHidden || view.alpha <= 0 { continue }
+            if view is UIContentView, view.accessibilityIdentifier == id { return view }
+            pending.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
+    private func tap(_ id: String, in surface: UIView) throws {
+        let button = try XCTUnwrap(ownedElement(id, in: surface) as? UIButton)
+        button.sendActions(for: .primaryActionTriggered)
+    }
+
+    private func requirePanelsFit(_ surface: UIView, preview: Bool, panels: [String], phase: String) async throws {
+        func layout() -> (gaps: [CGFloat], excess: [CGFloat], body: CGFloat)? {
+            surface.layoutIfNeeded()
+            var pending = [surface]
+            var picker: UIView?, editor: UIView?, document: UIView?
+            while let view = pending.popLast() {
+                if view is UISegmentedControl { picker = view }
+                if view.accessibilityIdentifier == "note-editor-native-input" { editor = view }
+                if view is UIContentView, view.accessibilityIdentifier == "markdown-preview-body" { document = view }
+                pending.append(contentsOf: view.subviews)
+            }
+            let hosted = panels.compactMap { editorPanel($0, in: surface) }
+            guard let picker, hosted.count == panels.count else { return nil }
+            var body: UIView? = editor
+            var measured = hosted
+            var stack = [picker]
+            if preview {
+                guard let document, let reminder = editorPanel("markdown-preview-reminder", in: surface) else { return nil }
+                body = document.superview
+                while let view = body, !(view is UIScrollView) { body = view.superview }
+                measured += [reminder, document]
+                stack.append(reminder)
+            } else if document != nil { return nil }
+            guard let body else { return nil }
+            stack += [body] + hosted
+            let frames = stack.map { $0.convert($0.bounds, to: surface) }
+            let edges = zip(frames, frames.dropFirst()).map { $1.minY - $0.maxY }
+            let excess = measured.map { panel in
+                panel.bounds.height - panel.systemLayoutSizeFitting(
+                    CGSize(width: panel.bounds.width, height: UIView.layoutFittingCompressedSize.height),
+                    withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+                ).height
+            }
+            let bottom = surface.bounds.maxY - surface.safeAreaInsets.bottom - (frames.last?.maxY ?? 0)
+            return (edges + [bottom], excess, body.bounds.height)
+        }
+        var previous: [CGFloat] = []
+        var stableSince = ContinuousClock.now
+        do {
+            try await waitUntil {
+                guard let now = layout() else { return false }
+                let current = now.gaps + now.excess + [now.body]
+                if current != previous { (previous, stableSince) = (current, .now) }
+                return now.gaps.allSatisfy { (-0.5...24).contains($0) } && now.excess.allSatisfy { abs($0) <= 1 }
+                    && now.body >= 100 && stableSince.duration(to: .now) >= .milliseconds(300)
+            }
+        } catch {
+            let message = "\(phase): panels do not fit; \(String(describing: layout()))"
+            print(message)
+            throw NSError(domain: "InstalledEditorPanels", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        print("\(phase): fits \(String(describing: layout()))")
+        if let window = surface.window, let png = try? renderedOwnedSurface(surface, window: window) {
+            let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+            attachment.name = "editor-panels-" + phase
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
+    private func requireEditorFillsHeight(_ editor: UITextView, in surface: UIView, tracker: UIView,
+                                          phase: String) async throws {
+        let picker = try await awaitOwnedView(UISegmentedControl.self) {
+            $0.isDescendant(of: surface) && $0.numberOfSegments == 2 && $0.titleForSegment(at: 1) == "Preview"
+        }
+        let toggle = try await awaitOwnedView(UIButton.self) {
+            $0.isDescendant(of: surface) && $0.accessibilityIdentifier == "keyboard-control-overflow-toggle"
+        }
+        // Every gap is a fixed stack spacing plus control padding, so it must
+        // not grow with the height of the device or window.
+        func gaps() -> [CGFloat] {
+            guard let window = surface.window, let keyboard = softwareKeyboardVisible(tracker, in: window) else { return [-1] }
+            func frame(_ view: UIView) -> CGRect { view.convert(view.bounds, to: window) }
+            let safeBottom = frame(surface).maxY - surface.safeAreaInsets.bottom
+            let bottom = keyboard ? min(safeBottom, frame(tracker).minY) : safeBottom
+            let body = frame(editor)
+            let controls = frame(toggle)
+            var result = [body.minY - frame(picker).maxY]
+            if let panel = ownedElement("keyboard-control-overflow-panel", in: surface) as? UIView {
+                result += [frame(panel).minY - body.maxY, controls.minY - frame(panel).maxY]
+            } else {
+                result.append(controls.minY - body.maxY)
+            }
+            return result + [bottom - controls.maxY]
+        }
+        defer {
+            if let window = surface.window, let png = try? renderedOwnedSurface(surface, window: window) {
+                let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                attachment.name = "editor-height-" + phase
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+        do {
+            // Measure the settled layout, not a frame of its animation.
+            var previous: [CGFloat] = []
+            var stableSince = ContinuousClock.now
+            try await waitUntil {
+                let current = gaps()
+                if current != previous { (previous, stableSince) = (current, .now) }
+                return current.allSatisfy { (0...24).contains($0) }
+                    && stableSince.duration(to: .now) >= .milliseconds(500)
+            }
+        } catch {
+            let message = "\(phase): unused space around the editor; gaps=\(gaps()), "
+                + "editorHeight=\(editor.bounds.height), surface=\(surface.bounds)"
+            print(message)
+            throw NSError(domain: "InstalledEditorHeight", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        print("\(phase): editorHeight=\(editor.bounds.height), gaps=\(gaps()), surface=\(surface.bounds)")
+    }
+
     func testInstalledOfflineWrite() async throws {
         _ = try await awaitOwnedView(UIButton.self) { $0.accessibilityIdentifier == "startup-retry-sync" }
         try await writeDurableNote()
@@ -1386,6 +1683,108 @@ final class MarkdownPreviewUIKitHarnessTests: XCTestCase {
     }
 
 #endif
+
+    /// Every editor panel (controls, formatting, attachments, Preview) shares
+    /// this container. It must take its content's height and leave the rest to
+    /// the flexible sibling, at both iPhone and iPad sizes.
+    func testNativeEditorPanelLeavesSpareHeightToTheEditor() throws {
+        for size in [CGSize(width: 390, height: 760), CGSize(width: 1024, height: 1290)] {
+            let host = UIHostingController(rootView: VStack(spacing: 8) {
+                Color.clear
+                NativeEditorPanel(identifier: "sizing-panel") { Color.red.frame(width: 120, height: 38) }
+            }.ignoresSafeArea())
+            let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true }
+            window.layoutIfNeeded()
+            var pending: [UIView] = [host.view]
+            var panel: UIView?
+            while let view = pending.popLast() {
+                if view.accessibilityIdentifier == "sizing-panel" { panel = view; break }
+                pending.append(contentsOf: view.subviews)
+            }
+            let frame = try XCTUnwrap(panel).frame
+            XCTAssertEqual(frame.height, 38, accuracy: 1, "Panel claimed spare height in \(size)")
+        }
+    }
+
+    /// Text narrower than the screen must start at Preview's leading edge. The
+    /// panel fills the width, so unaligned content would sit in its center.
+    func testPreviewAlignsShortTextToTheLeadingEdge() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for width in [CGFloat(390), 1024] {
+            for source in ["Short line.", "Short line.\n\nAnother one.", "> Short quote."] {
+                let window = UIWindow(windowScene: scene)
+                window.overrideUserInterfaceStyle = .light
+                window.frame = CGRect(x: 0, y: 0, width: width, height: 600)
+                window.rootViewController = UIHostingController(rootView: MarkdownPreviewView(source: source).background(.white))
+                window.isHidden = false
+                defer { window.isHidden = true; window.rootViewController = nil }
+                window.layoutIfNeeded()
+                var pending: [UIView] = [window]
+                var found: UIView?
+                while let view = pending.popLast() {
+                    if view is UIContentView, view.accessibilityIdentifier == "markdown-preview-body" { found = view; break }
+                    pending.append(contentsOf: view.subviews)
+                }
+                let document = try XCTUnwrap(found)
+                let frame = document.convert(document.bounds, to: window)
+                XCTAssertEqual(frame.width, width - 32, accuracy: 1)
+                let inset = try XCTUnwrap(leadingInkInset(of: window, in: frame), "Nothing rendered for \(source)")
+                XCTAssertLessThanOrEqual(inset, 4, "Preview text starts \(inset) points in at width \(width): \(source)")
+            }
+        }
+    }
+
+    /// Distance from the region's leading edge to its first visibly dark pixel.
+    private func leadingInkInset(of window: UIWindow, in region: CGRect) throws -> CGFloat? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: region, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let (columns, rows) = (cgImage.width, cgImage.height)
+        var pixels = [UInt8](repeating: 255, count: columns * rows)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: columns, height: rows, bitsPerComponent: 8,
+                                          bytesPerRow: columns, space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: columns, height: rows))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        return (0..<columns).first { x in (0..<rows).contains { pixels[$0 * columns + x] < 200 } }.map { CGFloat($0) }
+    }
+
+    /// Preview's plain-text fallback is a panel inside a panel. Neither may
+    /// clip the wrapped text or stretch beyond it.
+    func testNestedEditorPanelKeepsItsWrappedTextHeight() throws {
+        let text = String(repeating: "Unparsed source stays readable. ", count: 60)
+        let width: CGFloat = 320
+        let expected = UIHostingController(rootView: Text(text).font(.body))
+            .sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let host = UIHostingController(rootView: ScrollView {
+            NativeEditorPanel(identifier: "outer-panel") {
+                NativeEditorPanel(identifier: "inner-panel") { Text(text).font(.body) }
+            }
+        }.ignoresSafeArea())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 500))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        var pending: [UIView] = [host.view]
+        var heights = [String: CGFloat]()
+        while let view = pending.popLast() {
+            if let id = view.accessibilityIdentifier, id.hasSuffix("-panel") { heights[id] = view.bounds.height }
+            pending.append(contentsOf: view.subviews)
+        }
+        XCTAssertGreaterThan(expected, 500)
+        XCTAssertEqual(try XCTUnwrap(heights["outer-panel"]), expected, accuracy: 2)
+        XCTAssertEqual(try XCTUnwrap(heights["inner-panel"]), expected, accuracy: 2)
+    }
 
     func testOwnedEditorLayerChangesAfterTextInsertion() throws {
         let editor = EditorTextViewFactory.makeEditorTextView(
