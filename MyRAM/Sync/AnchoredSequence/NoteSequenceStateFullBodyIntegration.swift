@@ -582,6 +582,7 @@ enum NoteSequenceStateFullBodyIntegration {
         if let record = try fetchRecord(noteID: note.id, in: context) {
             context.delete(record)
         }
+        try MacLegacyOutboundOwner.stageNotePinRetirement(noteID: note.id, in: context)
         context.delete(note)
     }
 

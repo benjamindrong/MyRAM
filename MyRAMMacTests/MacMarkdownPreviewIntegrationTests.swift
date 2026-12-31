@@ -618,6 +618,91 @@ final class MacMarkdownPreviewIntegrationTests: XCTestCase {
         }
     }
 
+    /// Uses the real list view and its native menu with a throwaway store, so
+    /// it never reads or changes notes of the app hosting the tests.
+    func testRAM27NoteListMenuPinsMarksAndReordersNotes() async throws {
+        let container = try ModelContainer(for: Schema(MyRAMModelRegistry.models),
+            configurations: ModelConfiguration("RAM27-list", isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        context.autosaveEnabled = false
+        for (index, title) in ["Oldest", "Middle", "Newest"].enumerated() {
+            let note = Note(title: title, content: "Preview text")
+            note.modifiedAt = Date(timeIntervalSince1970: Double(index + 1) * 100)
+            context.insert(note)
+        }
+        try context.save()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SyncConflictStore(fileURL: directory.appendingPathComponent("conflicts.json"), fileIO: .live)
+        let controller = MacSyncBatchController(context: context, conflictStore: store,
+            unsentBatchQueueFileURL: nil, startsNetworking: false, exclusivePeerCaptureMode: false,
+            connectedPeersProvider: { [] })
+        defer { controller.stopNetworking() }
+        let widgets = MyRAMWidgetHostCoordinator(container: container, observedContext: context, platform: .macOS)
+        let adapter = MacNotePersistenceAdapter(context: context)
+        func list(_ notes: [Note]) -> MacNoteListView {
+            MacNoteListView(notes: notes, selectedNoteID: nil, syncController: controller,
+                widgetCoordinator: widgets, conflictStore: store, resolveConflict: { _, _ in }, onSelect: { _ in },
+                onSetPinned: { noteID, isPinned in _ = try? controller.setNotePinned(noteID: noteID, isPinned) },
+                onCreateNote: {})
+        }
+        let surface = NSHostingView(rootView: list(try adapter.loadNotes()))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 420),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = surface
+        window.makeKeyAndOrderFront(nil)
+        addTeardownBlock { @MainActor in
+            // The list must let go of its notes before their store is released.
+            surface.rootView = list([])
+            surface.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+            try await Task.sleep(for: .milliseconds(100))
+            withExtendedLifetime(container) {}
+        }
+
+        func capture(_ stage: String) async throws {
+            surface.rootView = list(try adapter.loadNotes())
+            surface.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(300))
+            let attachment = XCTAttachment(data: try ownedEditorPNG(surface, window: window),
+                                           uniformTypeIdentifier: "public.png")
+            attachment.name = "ram27-note-list-" + stage
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        /// Right-clicks a listed note, counting from the bottom of the list.
+        func chooseMenuItem(_ title: String, rowFromBottom: Int) throws {
+            func tables(in view: NSView) -> [NSTableView] {
+                ((view as? NSTableView).map { [$0] } ?? []) + view.subviews.flatMap(tables(in:))
+            }
+            let table = try XCTUnwrap(tables(in: surface).first)
+            let row = table.numberOfRows - 1 - rowFromBottom
+            let rect = table.rect(ofRow: row)
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown,
+                location: table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            let menu = try XCTUnwrap(table.menu(for: event))
+            menu.update()
+            let item = try XCTUnwrap(menu.items.firstIndex { $0.title == title }, "\(menu.items.map(\.title))")
+            menu.performActionForItem(at: item)
+        }
+
+        try await capture("1-unpinned")
+        XCTAssertEqual(try adapter.loadNotes().map(\.title), ["Newest", "Middle", "Oldest"])
+        try chooseMenuItem("Pin", rowFromBottom: 0)
+        try await capture("2-oldest-pinned")
+        XCTAssertEqual(try adapter.loadNotes().map(\.title), ["Oldest", "Newest", "Middle"])
+        XCTAssertEqual(try adapter.loadNotes().map(\.isPinned), [true, false, false])
+        try chooseMenuItem("Unpin", rowFromBottom: 2)
+        try await capture("3-unpinned-again")
+        XCTAssertEqual(try adapter.loadNotes().map(\.title), ["Newest", "Middle", "Oldest"])
+    }
+
     private func awaitSubview<T: NSView>(_ type: T.Type, in root: NSView, identifier: String) async throws -> T {
         for _ in 0..<100 {
             var pending = [root]

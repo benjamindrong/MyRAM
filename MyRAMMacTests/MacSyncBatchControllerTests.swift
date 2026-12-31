@@ -69,6 +69,207 @@ final class MacSyncBatchControllerTests: XCTestCase {
         XCTAssertEqual(note.pinnedThoughts.first?.text, "Second")
     }
 
+    /// Two devices holding the same note, joined only by the real encoded messages.
+    private struct RAM27Device {
+        let container: ModelContainer
+        let note: Note
+        @MainActor var context: ModelContext { container.mainContext }
+    }
+
+    private func makeRAM27Device(noteID: UUID, modifiedAt: Date, body: String = "Body") throws -> RAM27Device {
+        let container = try makeInMemoryContainer()
+        retainedContainers.append(container)
+        let note = Note(title: "Shared", content: body)
+        note.id = noteID
+        note.createdAt = Date(timeIntervalSince1970: 1)
+        note.modifiedAt = modifiedAt
+        container.mainContext.insert(note)
+        try NoteSequenceStateFullBodyIntegration.ensureCurrentBodyState(for: note, in: container.mainContext)
+        try container.mainContext.save()
+        return RAM27Device(container: container, note: note)
+    }
+
+    private func ram27PinChange(_ note: Note, isPinned: Bool, counter: Int64, deviceID: String) throws -> SyncChange {
+        let payload = MyRAMNotePinSyncPayload(id: note.id, isPinned: isPinned,
+            pinRevision: try XCTUnwrap(NotePinRevision(counter: counter, deviceID: deviceID)))
+        return SyncChange(entityType: .item, entityID: MyRAMNotePinSyncPayload.entityID(noteID: note.id),
+            operation: .upsert, payload: try MyRAMSyncPayloadCoding.encode(payload),
+            updatedAt: .now, originDeviceID: deviceID)
+    }
+
+    private func ram27Apply(_ changes: [SyncChange], to device: RAM27Device) throws -> MyRAMSyncApplyResult {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = SyncConflictStore(fileURL: directory.appendingPathComponent("conflicts.json"), fileIO: .live)
+        let result = MyRAMSyncChangeApplier(context: device.context, conflictStore: store)
+            .apply(changes, activeNoteID: nil, currentNoteID: nil, currentFolderID: nil)
+        try device.context.save()
+        return result
+    }
+
+    func testRAM27NotePinSyncsBothWaysThroughTheControllerIncludingOfflineChanges() async throws {
+        let noteID = UUID()
+        let phone = try makeRAM27Device(noteID: noteID, modifiedAt: Date(timeIntervalSince1970: 900))
+        let mac = try makeRAM27Device(noteID: noteID, modifiedAt: Date(timeIntervalSince1970: 500))
+        let remoteID = UUID()
+        let peer = MCPeerID(displayName: "Phone|\(remoteID.uuidString)")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let conflicts = SyncConflictStore(fileURL: directory.appendingPathComponent("conflicts.json"), fileIO: .live)
+        let receiver = MacLegacySyncReceiver(context: mac.context, conflictStore: conflicts,
+            appliedStore: FileBackedMacLegacyAppliedChangeStore(fileURL: directory.appendingPathComponent("applied.json")))
+        var peers: [MCPeerID] = []
+        var sent: [SyncEnvelope] = []
+        let controller = MacSyncBatchController(context: mac.context, conflictStore: conflicts,
+            unsentBatchQueueFileURL: nil, startsNetworking: false, exclusivePeerCaptureMode: false,
+            legacyReceiver: receiver, connectedPeersProvider: { peers }, sendBatchDataOperation: { data, _, _ in
+                let message = try MultipeerSyncMessageCoding.decodeMessage(from: data)
+                guard message.kind == .legacySyncEnvelope else { return }
+                sent.append(try JSONDecoder().decode(SyncEnvelope.self, from: message.payload))
+            })
+        defer { controller.stopNetworking() }
+        func deliver(_ changes: [SyncChange] = [], acks: [UUID] = []) throws {
+            let envelope = SyncEnvelope(senderDeviceID: remoteID.uuidString, changes: changes, acknowledgedChangeIDs: acks)
+            let data = try MultipeerSyncMessageCoding.encode(kind: .legacySyncEnvelope, payload: JSONEncoder().encode(envelope))
+            controller.session(controller.retainedSessionForInvitationTests, didReceive: data, fromPeer: peer)
+        }
+
+        // Mac to iPhone: pinned offline, sent on reconnection, applied over newer iPhone text.
+        XCTAssertTrue(try controller.setNotePinned(noteID: noteID, true))
+        XCTAssertEqual(controller.notePinRevision, 1)
+        XCTAssertTrue(sent.isEmpty)
+        peers = [peer]
+        controller.flushPendingBatch()
+        let pinned = try XCTUnwrap(sent.last?.changes.first)
+        let pinnedResult = try ram27Apply([pinned], to: phone)
+        XCTAssertEqual(pinnedResult.outcomes.map(\.disposition), [.applied])
+        XCTAssertEqual(phone.note.pinState, mac.note.pinState)
+        XCTAssertEqual(phone.note.isPinned, true)
+        XCTAssertEqual(phone.note.modifiedAt, Date(timeIntervalSince1970: 900))
+        XCTAssertTrue(controller.readOnlySyncDiagnostics.contains("legacy_pending_count=1"))
+        try deliver(acks: [pinned.id])
+        await waitUntil { controller.readOnlySyncDiagnostics.contains("legacy_pending_count=0") }
+        XCTAssertTrue(controller.readOnlySyncDiagnostics.contains("legacy_pending_count=0"))
+
+        XCTAssertTrue(try controller.setNotePinned(noteID: noteID, false))
+        let unpinned = try XCTUnwrap(sent.last?.changes.first)
+        _ = try ram27Apply([unpinned], to: phone)
+        XCTAssertEqual(phone.note.isPinned, false)
+        XCTAssertEqual(phone.note.pinState, mac.note.pinState)
+        try deliver(acks: [unpinned.id])
+
+        // iPhone to Mac, applied over newer Mac text, then a late repeat of an older pin.
+        mac.note.modifiedAt = Date(timeIntervalSince1970: 5_000)
+        try mac.context.save()
+        let listRevision = controller.notePinRevision
+        let phonePin = try ram27PinChange(phone.note, isPinned: true, counter: 3, deviceID: remoteID.uuidString)
+        try deliver([phonePin])
+        await waitUntil { sent.contains { $0.acknowledgedChangeIDs.contains(phonePin.id) } }
+        XCTAssertEqual(mac.note.isPinned, true)
+        XCTAssertGreaterThan(controller.notePinRevision, listRevision, "The Mac list must refresh")
+        let phoneUnpin = try ram27PinChange(phone.note, isPinned: false, counter: 4, deviceID: remoteID.uuidString)
+        try deliver([phoneUnpin])
+        await waitUntil { sent.contains { $0.acknowledgedChangeIDs.contains(phoneUnpin.id) } }
+        XCTAssertEqual(mac.note.isPinned, false)
+        let late = try ram27PinChange(phone.note, isPinned: true, counter: 3, deviceID: remoteID.uuidString)
+        try deliver([late])
+        await waitUntil { sent.contains { $0.acknowledgedChangeIDs.contains(late.id) } }
+        XCTAssertEqual(mac.note.isPinned, false)
+        XCTAssertEqual(mac.note.modifiedAt, Date(timeIntervalSince1970: 5_000))
+        XCTAssertEqual(mac.note.content, "Body")
+
+        // With nothing waiting, an unsaved edit is not a delivery problem.
+        mac.note.title = "Still typing"
+        controller.flushPendingBatch()
+        XCTAssertNil(controller.legacyDeliveryError)
+    }
+
+    func testRAM27ConcurrentPinChangesPickTheSameWinnerInEitherOrder() throws {
+        let noteID = UUID()
+        let first = try makeRAM27Device(noteID: noteID, modifiedAt: Date(timeIntervalSince1970: 100))
+        let second = try makeRAM27Device(noteID: noteID, modifiedAt: Date(timeIntervalSince1970: 200))
+        let pin = try ram27PinChange(first.note, isPinned: true, counter: 2, deviceID: "device-a")
+        let unpin = try ram27PinChange(first.note, isPinned: false, counter: 2, deviceID: "device-b")
+        for change in [pin, unpin] { _ = try ram27Apply([change], to: first) }
+        for change in [unpin, pin] { _ = try ram27Apply([change], to: second) }
+        XCTAssertEqual(first.note.pinState, NotePinState(isPinned: false, revision: .init(counter: 2, deviceID: "device-b")))
+        XCTAssertEqual(second.note.pinState, first.note.pinState)
+        XCTAssertTrue(first.note.changePin(to: true, deviceID: "device-a"))
+        XCTAssertEqual(first.note.pinRevision, NotePinRevision(counter: 3, deviceID: "device-a"))
+    }
+
+    func testRAM27OlderAppMessagesNeverOverrideARecordedPin() throws {
+        let noteID = UUID()
+        let device = try makeRAM27Device(noteID: noteID, modifiedAt: Date(timeIntervalSince1970: 100))
+        func oldMessage(isPinned: Bool, at seconds: TimeInterval) throws -> SyncChange {
+            let remote = Note(title: "Shared", content: "Body")
+            remote.id = noteID
+            remote.createdAt = device.note.createdAt
+            remote.modifiedAt = Date(timeIntervalSince1970: seconds)
+            remote.replacePin(with: NotePinState(isPinned: isPinned, revision: nil))
+            let data = try MyRAMSyncPayloadCoding.encode(MyRAMNoteSyncPayload(note: remote, baseTitle: "Shared", baseContent: "Body"))
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("pinRevision"))
+            return SyncChange(entityType: .item, entityID: noteID.uuidString, operation: .upsert,
+                payload: data, updatedAt: remote.modifiedAt, originDeviceID: "old")
+        }
+        // Before any recorded change, older apps keep working as they did.
+        _ = try ram27Apply([oldMessage(isPinned: true, at: 200)], to: device)
+        XCTAssertEqual(device.note.pinState, NotePinState(isPinned: true, revision: nil))
+
+        XCTAssertTrue(device.note.changePin(to: false, deviceID: "mac"))
+        try device.context.save()
+        let recorded = device.note.pinState
+        let result = try ram27Apply([oldMessage(isPinned: true, at: 300)], to: device)
+        XCTAssertEqual(result.outcomes.map(\.disposition), [.applied])
+        XCTAssertEqual(device.note.modifiedAt, Date(timeIntervalSince1970: 300))
+        XCTAssertEqual(device.note.pinState, recorded)
+    }
+
+    func testRAM27NotePinWaitsForAMissingNote() throws {
+        let device = try makeRAM27Device(noteID: UUID(), modifiedAt: .now)
+        let missing = Note(title: "Not here yet", content: "")
+        let result = try ram27Apply([ram27PinChange(missing, isPinned: true, counter: 1, deviceID: "phone")], to: device)
+        XCTAssertEqual(result.outcomes.map(\.shouldAcknowledge), [false])
+        XCTAssertEqual(try device.context.fetch(FetchDescriptor<Note>()).count, 1)
+    }
+
+    func testRAM27ConnectionSnapshotCarriesPinsWithoutTouchingText() throws {
+        let noteID = UUID()
+        let mac = try makeRAM27Device(noteID: noteID, modifiedAt: Date(timeIntervalSince1970: 100))
+        let phone = try makeRAM27Device(noteID: noteID, modifiedAt: Date(timeIntervalSince1970: 900), body: "Different body")
+        let context = phone.context
+        func connect(from source: RAM27Device, to destination: ModelContext) throws {
+            let data = try JSONEncoder().encode(SyncPeerBootstrapSnapshotPersistence.build(from: source.context))
+            _ = try SyncPeerBootstrapSnapshotPersistence.apply(
+                JSONDecoder().decode(SyncPeerBootstrapSnapshot.self, from: data), to: destination)
+        }
+        // A pin from before revisions is kept by both sides.
+        mac.note.replacePin(with: NotePinState(isPinned: true, revision: nil))
+        try mac.context.save()
+        try connect(from: phone, to: mac.context)
+        XCTAssertEqual(mac.note.isPinned, true)
+        try connect(from: mac, to: context)
+        XCTAssertEqual(phone.note.isPinned, true)
+
+        // A later unpin wins in both directions, whichever text is newer.
+        XCTAssertTrue(mac.note.changePin(to: false, deviceID: "mac"))
+        try mac.context.save()
+        try connect(from: phone, to: mac.context)
+        XCTAssertEqual(mac.note.isPinned, false)
+        try connect(from: mac, to: context)
+        XCTAssertEqual(phone.note.pinState, mac.note.pinState)
+        XCTAssertEqual(phone.note.content, "Different body")
+        XCTAssertEqual(phone.note.modifiedAt, Date(timeIntervalSince1970: 900))
+
+        // Initial sync gives a new device the pin and its revision.
+        let empty = try makeInMemoryContainer()
+        retainedContainers.append(empty)
+        XCTAssertTrue(mac.note.changePin(to: true, deviceID: "mac"))
+        try mac.context.save()
+        try connect(from: mac, to: empty.mainContext)
+        XCTAssertEqual(try empty.mainContext.fetch(FetchDescriptor<Note>()).map(\.pinState), [mac.note.pinState])
+    }
+
     func testPinnedTextRetryAndControllerRecreationRetainExactDelivery() async throws {
         enum TransportFailure: Error { case disconnected }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1956,7 +2157,6 @@ final class MacSyncBatchControllerTests: XCTestCase {
         note.id = noteID
         note.createdAt = createdAt
         note.modifiedAt = createdAt
-        note.isPinned = false
         context.insert(note)
         try NoteSequenceStateFullBodyIntegration.ensureCurrentBodyState(
             for: note,
@@ -3906,7 +4106,7 @@ final class MacSyncBatchControllerTests: XCTestCase {
             contentsOf: repository.appendingPathComponent("MyRAM/Mac/MyRAMMacRootView.swift"),
             encoding: .utf8
         )
-        let noteListStart = try XCTUnwrap(source.range(of: "private struct MacNoteListView: View"))
+        let noteListStart = try XCTUnwrap(source.range(of: "struct MacNoteListView: View"))
         let statusStart = try XCTUnwrap(source.range(of: "private struct MacSyncStatusView: View"))
         let noteList = source[noteListStart.lowerBound..<statusStart.lowerBound]
         let syncPanel = try XCTUnwrap(noteList.range(of: "MacSyncStatusView(syncController: syncController)"))

@@ -150,6 +150,156 @@
           "reason": "iOS-hosted tests only: scrolling after a tap or search, highlight placement, checklist line ends and a source guard; one test of removed geometry deleted."
         }
       ]
+    },
+    {
+      "target": "449bea2916a9fe3c0f4f078de1eb21553b820b65",
+      "source": "RAM-27 note pins: whole-note pin state, its list order and its sync. Proposed for review with the PR; no native acceptance is waived or certified by this record.",
+      "changes": [
+        {
+          "path": "MyRAM.xcodeproj/project.pbxproj",
+          "before": "100644 blob aa6c5bf292dfba3f8394ae5eb40278f4233cbaef",
+          "after": "100644 blob 50c3b440efcdaa171a7256829da55882f1b5cac0",
+          "reason": "Only raise every target to version 1.0.4 build 5; no sources, signing, dependencies, schemes or editor configuration changed."
+        },
+        {
+          "path": "MyRAM/DebugDemoDataGenerator.swift",
+          "before": "100644 blob cb178d62859fe9b6742d107bbbdd4af9dde558d3",
+          "after": "100644 blob 0eb206c909c56a4848088c8fc24041674c4ae0b4",
+          "reason": "Remove a redundant default pin assignment from demo data."
+        },
+        {
+          "path": "MyRAM/Mac/MacNotePersistenceAdapter.swift",
+          "before": "100644 blob 925d4627a1c87d109ea56ada013d87f425d14cb3",
+          "after": "100644 blob eb5da1bdf2f8d2faa6b240519c25907aac71b694",
+          "reason": "List order only: pinned notes come first. Loading and saving note text are unchanged."
+        },
+        {
+          "path": "MyRAM/Mac/MyRAMMacRootView.swift",
+          "before": "100644 blob 74151dab20b536f469192eb73e3fc51d860f9656",
+          "after": "100644 blob fc5cc7595ef899a7e683bb9f1aaf8836ca9513f3",
+          "reason": "Note list only: a Pin or Unpin menu item, a pin marker and a list refresh. The editor and its save path are unchanged."
+        },
+        {
+          "path": "MyRAM/Mac/Sync/MacLegacyOutboundOwner.swift",
+          "before": "100644 blob b81b53a8a44f4ac59366654876814bdaa344419a",
+          "after": "100644 blob ab057ebeb045d36850a46f9ee061daa4f00fb30e",
+          "reason": "Save a whole-note pin with its waiting change in the existing journal; pinned-text groups are unchanged."
+        },
+        {
+          "path": "MyRAM/Mac/Sync/MacSyncBatchController.swift",
+          "before": "100644 blob f34c48ba5cd07732416d51c98b15a30487461458",
+          "after": "100644 blob 9435afc1e13c6988b9a3950cbe19b5e8f8d68fe3",
+          "reason": "Send waiting note pins through the existing delivery and refresh the list after a received pin."
+        },
+        {
+          "path": "MyRAM/Models/Note.swift",
+          "before": "100644 blob 57489798b735647ee5ace63d60ffef1c4c2a3a94",
+          "after": "100644 blob 0ef93db9f286829e79f456e5e19a9787fd910760",
+          "reason": "Add the pin revision and its merge rule; note text and formatting are unchanged."
+        },
+        {
+          "path": "MyRAM/MyRAMSchema.swift",
+          "before": "100644 blob 2107f1928da4d55dc9f754ba99ad1298093a8cbc",
+          "after": "100644 blob c5871708fea218cab733d4286daa338045b4204a",
+          "reason": "Add one optional column to the existing outbound journal record."
+        },
+        {
+          "path": "MyRAM/Sync/AnchoredSequence/NoteSequenceStateFullBodyIntegration.swift",
+          "before": "100644 blob e7703089ad6af91b660a44c7c74eba10e1c1d9aa",
+          "after": "100644 blob 9267f5d4934d81e137ae9e5be965dcded3923942",
+          "reason": "Permanently deleting a note also removes its waiting pin; text and structural state handling are unchanged."
+        },
+        {
+          "path": "MyRAM/Sync/Batch/MultipeerSyncMessageEnvelope.swift",
+          "before": "100644 blob b6db909da0a5fb0e8d79f5790f58cb3285648cb5",
+          "after": "100644 blob 0f3d2b47d483f5da6dd6c175d4b16932e1b4d3de",
+          "reason": "Carry the pin revision in the connection snapshot; text merging is unchanged."
+        },
+        {
+          "path": "MyRAM/Sync/Legacy/MyRAMLegacySyncChangeValidator.swift",
+          "before": "100644 blob 4ecc70898f27e904bc542bdd1fff731b7e5b425c",
+          "after": "100644 blob 8a23c9e778abfa983bfa78ab48550fbc9ee7b51a",
+          "reason": "Accept a pin-only change."
+        },
+        {
+          "path": "MyRAM/Sync/MyRAMLegacySyncPayloadBuilder.swift",
+          "before": "100644 blob 4af0ebf1c5190ae47a19b6a603a1cbaa240fad48",
+          "after": "100644 blob 008158bda712cdddf64093554f7760e49d626a56",
+          "reason": "Build the pin-only payload."
+        },
+        {
+          "path": "MyRAM/Sync/MyRAMSyncChangeApplier.swift",
+          "before": "100644 blob 64ee43341bfe36daac61d3d52ae2dc654665f4a8",
+          "after": "100644 blob f227cdac7808ef552fcfb15ef96fdf90d1c368b8",
+          "reason": "Apply pins by revision, separately from note text; text and conflict handling are unchanged."
+        },
+        {
+          "path": "MyRAM/Sync/MyRAMSyncController.swift",
+          "before": "100644 blob c7ff410f9c109cef126bfabbd2e704c0a517b2f0",
+          "after": "100644 blob f2183b3ef217c9165e4626a779cd5385ef23c089",
+          "reason": "Send waiting note pins from the existing journal after the queue, and clear them when acknowledged; text and batch delivery are unchanged."
+        },
+        {
+          "path": "MyRAM/Sync/MyRAMSyncModels.swift",
+          "before": "100644 blob 5fa747c183822e6023bbb5119c391733f31b3a18",
+          "after": "100644 blob f9fec66541666526cb9c1c7cc61efe491ae44d0f",
+          "reason": "Define the pin-only payload and the optional revision on note payloads."
+        },
+        {
+          "path": "MyRAM/ViewModels/NotesViewModel.swift",
+          "before": "100644 blob 23d823976661434c32e58d2621e5399ebab809c3",
+          "after": "100644 blob c69016950b4fb065e7d66a400b732ee75b901dd1",
+          "reason": "iPhone and iPad pinning saves through the existing journal and no longer edits the note date; editor binding, text and save paths are unchanged."
+        },
+        {
+          "path": "MyRAMMacTests/MacLegacyOutboundOwnerTests.swift",
+          "before": "100644 blob fb9f15b60a8671920019a653768392a54c2e45ee",
+          "after": "100644 blob b1891cd9a54dd2bf066c9f722d881f0be6bfd687",
+          "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision."
+        },
+        {
+          "path": "MyRAMMacTests/MacMarkdownPreviewIntegrationTests.swift",
+          "before": "100644 blob 2d0c58e6eb7475d64a620683b6786b1b0c1a5fef",
+          "after": "100644 blob 9aec45b19d750e028d40e83750dcac69c3f1dc58",
+          "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision. Classified installed-editor requirement remains mandatory."
+        },
+        {
+          "path": "MyRAMMacTests/MacNotePersistenceAdapterTests.swift",
+          "before": "100644 blob 9e712f7b7353d2587d27fbdfa2a969512dd0b074",
+          "after": "100644 blob 95b9d80acdf11b2cd4ea7ac91df2577345aa3c2c",
+          "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision."
+        },
+        {
+          "path": "MyRAMMacTests/MacSyncBatchControllerTests.swift",
+          "before": "100644 blob a6bc2f13c1e80f9018fc6e48c69e04589d9b7f9e",
+          "after": "100644 blob 42e2cac0be21305f03b1ca48d3cc325ac49b4449",
+          "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision."
+        },
+        {
+          "path": "MyRAMTests/MyRAMSyncControllerTests.swift",
+          "before": "100644 blob 489bd824ab90646f5562e44e446bf8e6f2c32490",
+          "after": "100644 blob 41dd69af21b74fe7ccd664ccc0ff2dda8b6d636a",
+          "reason": "Tests only: a phone pin through paused sync, recovery, delivery and acknowledgement."
+        },
+        {
+          "path": "MyRAMTests/MyRAMTests.swift",
+          "before": "100644 blob b7afb35e9da528998412e1381b732510961c67c7",
+          "after": "100644 blob 5159dadaef3448b80925dd1189348c08572574ba",
+          "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision."
+        },
+        {
+          "path": "MyRAMTests/SwiftDataNoteSequenceStateStoreTests.swift",
+          "before": "100644 blob 6835969d55efc6c1b41308cda25e57819544f3a8",
+          "after": "100644 blob 430a613d27f271f3ff0700fda668b073ffb886a3",
+          "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision."
+        },
+        {
+          "path": "MyRAMTests/SyncBatchAnchoredRecoveryStoreTests.swift",
+          "before": "100644 blob 9edca8ec3646879d386212f701c846753421b435",
+          "after": "100644 blob 6d154c58e6e173bcd20e0dedd94ee9515477d2dc",
+          "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision."
+        }
+      ]
     }
   ]
 }

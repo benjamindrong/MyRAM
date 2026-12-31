@@ -435,6 +435,11 @@ enum MacNotePersistenceError: Error, Equatable {
 private extension Array where Element == Note {
     func sortedByMacSelectionOrder() -> [Note] {
         sorted { first, second in
+            let firstIsPinned = first.isPinned ?? false
+            if firstIsPinned != (second.isPinned ?? false) {
+                return firstIsPinned
+            }
+
             if first.modifiedAt != second.modifiedAt {
                 return first.modifiedAt > second.modifiedAt
             }

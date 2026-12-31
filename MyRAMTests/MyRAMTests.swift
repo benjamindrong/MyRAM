@@ -984,7 +984,7 @@ final class MyRAMTests: XCTestCase {
         context.insert(note)
         note.folder = folder
         note.richTextContentData = Data("rich".utf8)
-        note.isPinned = true
+        note.changePin(to: true, deviceID: "device-a")
         note.deletedAt = Date(timeIntervalSince1970: 300)
         try context.save()
 
@@ -998,6 +998,7 @@ final class MyRAMTests: XCTestCase {
         XCTAssertEqual(decoded.richTextContentData, Data("rich".utf8))
         XCTAssertEqual(decoded.isPinned, true)
         XCTAssertEqual(decoded.deletedAt, note.deletedAt)
+        XCTAssertEqual(decoded.pinRevision, NotePinRevision(counter: 1, deviceID: "device-a"))
         XCTAssertEqual(decoded.folderID, folderID)
     }
 
@@ -6680,7 +6681,7 @@ final class MyRAMTests: XCTestCase {
         remoteNote.id = note.id
         remoteNote.createdAt = note.createdAt
         remoteNote.modifiedAt = Date(timeIntervalSince1970: 300)
-        remoteNote.isPinned = true
+        remoteNote.replacePin(with: NotePinState(isPinned: true, revision: nil))
         let applier = MyRAMSyncChangeApplier(context: context, conflictStore: conflictStore)
 
         let result = applier.apply(
@@ -9008,6 +9009,214 @@ final class MyRAMTests: XCTestCase {
 
         XCTAssertEqual(vm.notes.first?.id, older.id)
         XCTAssertTrue(vm.notes.contains { $0.id == newer.id })
+    }
+
+    private func ram27IncomingPin(
+        for noteID: UUID, isPinned: Bool, counter: Int64, deviceID: String = "mac"
+    ) throws -> SyncChange {
+        SyncChange(
+            entityType: .item,
+            entityID: MyRAMNotePinSyncPayload.entityID(noteID: noteID),
+            operation: .upsert,
+            payload: try MyRAMSyncPayloadCoding.encode(MyRAMNotePinSyncPayload(
+                id: noteID,
+                isPinned: isPinned,
+                pinRevision: XCTUnwrap(NotePinRevision(counter: counter, deviceID: deviceID))
+            )),
+            updatedAt: .now,
+            originDeviceID: deviceID
+        )
+    }
+
+    /// Reads the waiting pins the way a relaunched app would.
+    private func ram27WaitingPins(in container: ModelContainer) throws -> [SyncChange] {
+        try MacLegacyOutboundOwner(
+            context: ModelContext(container),
+            conflictStore: SyncConflictStore(fileURL: temporarySyncConflictFileURL()),
+            deviceID: "reader"
+        ).pendingNotePinChanges()
+    }
+
+    func testRAM27PhonePinSavesOnlyThePinAndLeavesTheNoteUnedited() throws {
+        let container = try makeContainer(isStoredInMemoryOnly: true)
+        let recorder = RecordingSyncController()
+        let vm = NotesViewModel(context: container.mainContext, syncController: recorder)
+        let note = try XCTUnwrap(vm.createNewNote())
+        let modifiedAt = note.modifiedAt
+        let previous = recorder.recordedChanges.count
+
+        for (isPinned, counter) in [(true, Int64(1)), (false, 2)] {
+            vm.setNotePinned(note, isPinned: isPinned)
+            let waiting = try ram27WaitingPins(in: container)
+            XCTAssertEqual(waiting.count, 1, "Only the latest pin waits")
+            let change = try XCTUnwrap(waiting.first)
+            let pin = try XCTUnwrap(MyRAMSyncPayloadCoding.notePin(in: change))
+            XCTAssertEqual(pin.isPinned, isPinned)
+            XCTAssertEqual(pin.pinRevision.counter, counter)
+            XCTAssertEqual(pin.pinState, note.pinState)
+            XCTAssertEqual(change.targetID, note.id)
+        }
+        XCTAssertEqual(recorder.recordedChanges.count, previous, "A pin must not enter the note queue")
+        XCTAssertEqual(note.modifiedAt, modifiedAt)
+    }
+
+    func testRAM27PhonePinMadeWhileIncomingSyncIsAppliedStillWaitsToSend() async throws {
+        let container = try makeContainer(isStoredInMemoryOnly: true)
+        var duringApply: (() -> Void)?
+        let vm = NotesViewModel(
+            context: container.mainContext,
+            syncController: RecordingSyncController(),
+            commitLegacyIncomingEffects: { _ in duringApply?() }
+        )
+        let pinned = try XCTUnwrap(vm.createNewNote())
+        let other = try XCTUnwrap(vm.createNewNote())
+        var wasApplying = false
+        duringApply = { [weak vm] in
+            wasApplying = vm?.isApplyingRemoteSyncChange ?? false
+            vm?.setNotePinned(pinned, isPinned: true)
+        }
+
+        let results = await vm.applyIncomingSyncChanges([
+            try ram27IncomingPin(for: other.id, isPinned: true, counter: 1)
+        ])
+
+        XCTAssertTrue(wasApplying)
+        XCTAssertEqual(results.map(\.disposition), [.applied])
+        XCTAssertEqual(pinned.isPinned, true)
+        XCTAssertEqual(try ram27WaitingPins(in: container).map(\.targetID), [pinned.id])
+    }
+
+    func testRAM27PhonePinSaveFailureLeavesNothingPinnedOrWaiting() throws {
+        let container = try makeContainer(isStoredInMemoryOnly: true)
+        let context = container.mainContext
+        var fails = false
+        let vm = NotesViewModel(context: context, saveContext: {
+            if fails { throw CocoaError(.fileWriteUnknown) }
+            try context.save()
+        })
+        let note = try XCTUnwrap(vm.createNewNote())
+        if context.hasChanges { try context.save() }
+
+        fails = true
+        vm.setNotePinned(note, isPinned: true)
+
+        XCTAssertNotEqual(note.isPinned, true)
+        XCTAssertNil(note.pinRevision)
+        XCTAssertEqual(vm.syncBatchErrorMessage, "Unable to pin the note.")
+        XCTAssertTrue(try ram27WaitingPins(in: container).isEmpty)
+    }
+
+    func testRAM27PermanentlyDeletedNoteTakesItsWaitingPinWithIt() throws {
+        let container = try makeContainer(isStoredInMemoryOnly: true)
+        let vm = NotesViewModel(context: container.mainContext)
+        let deleted = try XCTUnwrap(vm.createNewNote())
+        let kept = try XCTUnwrap(vm.createNewNote())
+        let (deletedID, keptID) = (deleted.id, kept.id)
+        vm.setNotePinned(deleted, isPinned: true)
+        vm.setNotePinned(kept, isPinned: true)
+        vm.deleteNote(deleted)
+        func savedPinTargets() throws -> Set<UUID?> {
+            let record = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<MacLegacyOutboundJournalRecord>()).first)
+            let pins = try JSONDecoder().decode([SyncChange].self, from: XCTUnwrap(record.encodedNotePins))
+            return Set(pins.map(\.targetID))
+        }
+        XCTAssertEqual(try savedPinTargets(), [deletedID, keptID], "A deleted note can still be restored")
+        XCTAssertEqual(try ram27WaitingPins(in: container).map(\.targetID), [keptID])
+
+        XCTAssertThrowsError(try NoteSequenceStateFullBodyIntegration.permanentlyDeleteNoteAndStructuralAuthority(
+            deleted, in: container.mainContext, saveContext: { _ in throw CocoaError(.fileWriteUnknown) }
+        ))
+        XCTAssertEqual(try savedPinTargets(), [deletedID, keptID])
+
+        vm.permanentlyDeleteNote(try XCTUnwrap(
+            container.mainContext.fetch(FetchDescriptor<Note>()).first { $0.id == deletedID }
+        ))
+        XCTAssertFalse(try ModelContext(container).fetch(FetchDescriptor<Note>()).contains { $0.id == deletedID })
+        XCTAssertEqual(try savedPinTargets(), [keptID])
+    }
+
+    func testRAM27IncomingMacPinAppliesOverNewerPhoneTextAndIgnoresLateRepeats() async throws {
+        let container = try makeContainer(isStoredInMemoryOnly: true)
+        let vm = NotesViewModel(context: container.mainContext)
+        let note = try XCTUnwrap(vm.createNewNote())
+        let saved = await vm.commitNoteEditForProduction(note, title: "Phone", content: "Newer phone text")
+        XCTAssertTrue(saved)
+        let modifiedAt = note.modifiedAt
+
+        let steps: [(isPinned: Bool, counter: Int64, expected: Bool)] = [
+            (true, 1, true), (false, 2, false), (true, 1, false)
+        ]
+        for step in steps {
+            let change = try ram27IncomingPin(for: note.id, isPinned: step.isPinned, counter: step.counter)
+            let results = await vm.applyIncomingSyncChanges([change])
+            XCTAssertEqual(results.map(\.disposition), [.applied])
+            XCTAssertEqual(note.isPinned, step.expected)
+        }
+
+        XCTAssertEqual(note.pinRevision, NotePinRevision(counter: 2, deviceID: "mac"))
+        XCTAssertEqual(note.content, "Newer phone text")
+        XCTAssertEqual(note.modifiedAt, modifiedAt)
+        let stored = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<Note>()).first)
+        XCTAssertEqual(stored.pinState, note.pinState)
+    }
+
+    func testRAM27PinSyncsBothWaysDuringATextConflict() async throws {
+        let container = try makeContainer(isStoredInMemoryOnly: true)
+        let conflictFileURL = temporarySyncConflictFileURL()
+        defer { try? FileManager.default.removeItem(at: conflictFileURL.deletingLastPathComponent()) }
+        let conflictStore = SyncConflictStore(fileURL: conflictFileURL)
+        let vm = NotesViewModel(context: container.mainContext, syncConflictStore: conflictStore)
+        let note = try XCTUnwrap(vm.createNewNote())
+        _ = conflictStore.preserve(SyncConflictVersion(
+            entityType: .note, entityID: note.id, noteID: note.id, field: .noteContent,
+            localText: "", remoteText: "Mac text", remoteModifiedAt: .now,
+            preservedAt: .now, expiresAt: Date().addingTimeInterval(1_000)
+        ))
+
+        let results = await vm.applyIncomingSyncChanges([
+            try ram27IncomingPin(for: note.id, isPinned: true, counter: 1)
+        ])
+        XCTAssertEqual(results.map(\.disposition), [.applied])
+        XCTAssertEqual(note.isPinned, true)
+
+        vm.setNotePinned(note, isPinned: false)
+        let sent = try XCTUnwrap(ram27WaitingPins(in: container).first.flatMap(MyRAMSyncPayloadCoding.notePin(in:)))
+        XCTAssertEqual(sent.isPinned, false)
+        XCTAssertEqual(sent.pinRevision.counter, 2)
+        XCTAssertEqual(conflictStore.activeConflicts().count, 1)
+    }
+
+    func testRAM27OrdinaryNoteChangeCarriesItsPinRevisionPastOlderText() async throws {
+        let container = try makeContainer(isStoredInMemoryOnly: true)
+        let vm = NotesViewModel(context: container.mainContext)
+        let note = try XCTUnwrap(vm.createNewNote())
+        func change(isPinned: Bool, revision: NotePinRevision?, modifiedAt: Date) throws -> SyncChange {
+            let remote = Note(title: note.title, content: note.content)
+            remote.id = note.id
+            remote.createdAt = note.createdAt
+            remote.modifiedAt = modifiedAt
+            remote.replacePin(with: NotePinState(isPinned: isPinned, revision: revision))
+            return SyncChange(
+                entityType: .item, entityID: note.id.uuidString, operation: .upsert,
+                payload: try MyRAMSyncPayloadCoding.encode(MyRAMNoteSyncPayload(
+                    note: remote, baseTitle: note.title, baseContent: note.content
+                )),
+                updatedAt: modifiedAt, originDeviceID: "ipad"
+            )
+        }
+
+        _ = await vm.applyIncomingSyncChanges([try change(
+            isPinned: true, revision: NotePinRevision(counter: 4, deviceID: "ipad"),
+            modifiedAt: note.modifiedAt.addingTimeInterval(-100)
+        )])
+        XCTAssertEqual(note.isPinned, true)
+
+        // An app without revisions still sends "not pinned" with every later edit.
+        _ = await vm.applyIncomingSyncChanges([try change(
+            isPinned: false, revision: nil, modifiedAt: note.modifiedAt.addingTimeInterval(100)
+        )])
+        XCTAssertEqual(note.isPinned, true)
+        XCTAssertEqual(note.pinRevision, NotePinRevision(counter: 4, deviceID: "ipad"))
     }
 
     func testUndoLastActionRestoresSoftDeletedNote() throws {

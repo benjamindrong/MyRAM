@@ -43,6 +43,9 @@ final class MacLegacyOutboundJournalRecord {
     static let singletonKey = "mac-legacy-marker-outbound-v1"
     @Attribute(.unique) var key: String
     var encodedGroups: Data
+    // Whole-note pin changes awaiting acknowledgement, at most one per note.
+    // Optional for stores written before the Mac could pin notes.
+    var encodedNotePins: Data?
 
     init(encodedGroups: Data) {
         self.key = Self.singletonKey

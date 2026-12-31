@@ -1831,6 +1831,70 @@ final class MyRAMSyncControllerTests: XCTestCase {
         controller.handlePeerDisconnectForTesting(peerDeviceID: peerID)
     }
 
+    /// The real controller, journal and recovery, with only the network faked.
+    func testRAM27PhonePinStaysSeparateThroughRecoveryAndClearsOnlyWhenAcknowledged() async throws {
+        let transport = FakeMyRAMSyncTransport(connectedPeers: [])
+        let controller = try makeController(unsentBatchQueueFileURL: temporaryQueueFileURL(), transport: transport)
+        let container = try makeContainer()
+        let context = container.mainContext
+        context.autosaveEnabled = false
+        let note = Note(title: "Pinned", content: "Body")
+        let prepared = try NoteSequenceStateBootstrapPersistence.prepareInitialState(noteID: note.id, body: note.content)
+        try NoteSequenceStateFullBodyIntegration.insertNewNote(note, preparedState: prepared, in: context)
+        try context.save()
+        let conflicts = SyncConflictStore(fileURL: temporaryQueueFileURL())
+        _ = conflicts.preserve(SyncConflictVersion(
+            entityType: .note, entityID: note.id, noteID: note.id, field: .noteContent,
+            localText: "Body", remoteText: "Other body", remoteModifiedAt: .now,
+            preservedAt: .now, expiresAt: Date().addingTimeInterval(1_000)
+        ))
+        let vm = NotesViewModel(
+            context: context, syncController: controller, syncConflictStore: conflicts,
+            pendingIncomingBatchQueueFileURL: temporaryQueueFileURL(),
+            pendingLocalConvergenceBatchQueueFileURL: temporaryQueueFileURL()
+        )
+        let owner = try XCTUnwrap(controller.pinnedTextOutboundOwner)
+
+        controller.suspendOutboundForRecovery()
+        vm.setNotePinned(note, isPinned: true)
+        let waiting = try owner.pendingNotePinChanges()
+        XCTAssertEqual(waiting.compactMap { MyRAMSyncPayloadCoding.notePin(in: $0)?.pinState }, [note.pinState])
+        let queued = await controller.legacyQueueSnapshot()
+        XCTAssertTrue(queued.pendingChanges.isEmpty)
+
+        // The note has an unresolved text conflict, which blocks recovery of whole-note work.
+        await vm.resetPendingSync(syncController: controller, prepareEditorState: {})
+        XCTAssertEqual(vm.pendingSyncRecoveryStatus, .succeeded)
+        XCTAssertEqual(try owner.pendingNotePinChanges(), waiting)
+
+        let peer = MCPeerID(displayName: "Mac|\(UUID().uuidString)")
+        transport.connectedPeers = [peer]
+        controller.flushAllOutboundWork()
+        await waitUntil { !transport.sentLegacyEnvelopes.isEmpty }
+        XCTAssertEqual(transport.sentLegacyEnvelopes.first?.changes, waiting)
+        XCTAssertEqual(try owner.pendingNotePinChanges(), waiting, "Sending alone must not clear a pin")
+
+        func acknowledge(_ ids: [UUID]) throws {
+            let data = try MultipeerSyncMessageCoding.encode(kind: .legacySyncEnvelope, payload: JSONEncoder().encode(
+                SyncEnvelope(senderDeviceID: "mac", changes: [], acknowledgedChangeIDs: ids)))
+            controller.session(controller.retainedSessionForInvitationTests, didReceive: data, fromPeer: peer)
+        }
+        // An unsaved edit delays the receipt without losing the pin or the edit.
+        note.title = "Still typing"
+        try acknowledge(waiting.map(\.id))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(note.title, "Still typing")
+        XCTAssertTrue(context.hasChanges)
+        try context.save()
+        XCTAssertEqual(try owner.pendingNotePinChanges(), waiting)
+
+        try acknowledge(waiting.map(\.id))
+        await waitUntil { (try? owner.pendingCount()) == 0 && controller.pendingSyncStatus.totalOutboundItems == 0 }
+        XCTAssertEqual(try owner.pendingCount(), 0)
+        XCTAssertEqual(controller.pendingSyncStatus.totalOutboundItems, 0)
+        XCTAssertEqual(conflicts.activeConflicts().count, 1)
+    }
+
     private struct MYR226DispatchFixture {
         let container: ModelContainer
         let note: Note

@@ -16,7 +16,6 @@ enum DebugDemoDataGenerator {
             note.createdAt = seed.date
             note.modifiedAt = seed.date
             note.deletedAt = nil
-            note.isPinned = false
 
             context.insert(note)
 
