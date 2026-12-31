@@ -438,7 +438,7 @@ private struct SyncTarget: Hashable {
     }
 
     init?(change: SyncChange) {
-        guard let id = change.targetID else { return nil }
+        guard let id = UUID(uuidString: change.entityID) else { return nil }
         self.init(entityType: change.entityType, entityID: id)
     }
 }

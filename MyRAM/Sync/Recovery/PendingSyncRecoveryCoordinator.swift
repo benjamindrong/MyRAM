@@ -233,7 +233,7 @@ final class PendingSyncRecoveryCoordinator {
             throw RecoveryError.unresolvedLocalResolutionQueueWork
         }
         for change in expected.legacy.pendingChanges where change.entityType == .item {
-            guard let changedNoteID = change.targetID,
+            guard let changedNoteID = UUID(uuidString: change.entityID),
                   changedNoteID != noteID else {
                 throw RecoveryError.unresolvedLocalResolutionQueueWork
             }

@@ -208,7 +208,6 @@ final class NotesViewModel: ObservableObject {
     private let pinnedTextOutboundOwner: MacLegacyOutboundOwner
     private let syncConflictService: MyRAMSyncConflictService
     private let saveContext: () throws -> Void
-    private let syncDeviceID: String
     private let saveLegacyIncomingApplyContext: (ModelContext) throws -> Void
     private let commitLegacyIncomingEffects: (LegacyIncomingBufferedEffects) throws -> Void
     private let syncBatchAccumulator: IPhoneSyncBatchAccumulator
@@ -282,15 +281,13 @@ final class NotesViewModel: ObservableObject {
         commitLegacyIncomingEffects: ((LegacyIncomingBufferedEffects) throws -> Void)? = nil
     ) {
         let resolvedSaveContext = saveContext ?? { try context.save() }
-        let syncDeviceID = (syncController as? MyRAMSyncController)?.currentDeviceID ?? MyRAMDeviceIdentity.currentDeviceID()
         self.context = context
-        self.syncDeviceID = syncDeviceID
         isStartupSyncRecoveryPending = defersModelInitializationUntilMigration
         self.syncController = syncController
         self.syncConflictStore = syncConflictStore
         self.pinnedTextOutboundOwner = MacLegacyOutboundOwner(
             context: context, conflictStore: syncConflictStore,
-            deviceID: syncDeviceID,
+            deviceID: (syncController as? MyRAMSyncController)?.currentDeviceID ?? MyRAMDeviceIdentity.currentDeviceID(),
             performSave: resolvedSaveContext
         )
         self.saveContext = resolvedSaveContext
@@ -1015,16 +1012,16 @@ final class NotesViewModel: ObservableObject {
 
     func setNotePinned(_ note: Note, isPinned: Bool) {
         guard note.deletedAt == nil, mayMutateNote(note) else { return }
-        let previousPin = note.pinState
-        guard note.changePin(to: isPinned, deviceID: syncDeviceID) else { return }
         do {
-            try saveContext()
+            if context.hasChanges { try saveContext() }
+            // One save holds the pin and its waiting change, so nothing that
+            // pauses sync can leave a pin that is never sent.
+            guard try pinnedTextOutboundOwner.setNotePinned(noteID: note.id, isPinned) else { return }
         } catch {
-            note.replacePin(with: previousPin)
             syncBatchErrorMessage = "Unable to \(isPinned ? "pin" : "unpin") the note."
             return
         }
-        recordNotePinSyncChange(note)
+        (syncController as? PendingSyncQueueAdministrating)?.flushAllOutboundWork()
         refreshCurrentFolderContent()
     }
 
@@ -2397,20 +2394,6 @@ final class NotesViewModel: ObservableObject {
             operation: operation,
             payload: payload,
             updatedAt: note.modifiedAt
-        )
-    }
-
-    /// Not held back by a text conflict: a pin change holds none of the note's text.
-    private func recordNotePinSyncChange(_ note: Note) {
-        guard !isApplyingRemoteSyncChange,
-              let pin = MyRAMLegacySyncPayloadBuilder.notePinPayload(note: note),
-              let payload = try? MyRAMSyncPayloadCoding.encode(pin) else { return }
-
-        syncController?.recordLocalChange(
-            entityType: .item,
-            entityID: MyRAMNotePinSyncPayload.entityID(noteID: note.id),
-            payload: payload,
-            updatedAt: .now
         )
     }
 

@@ -1063,22 +1063,43 @@ final class MyRAMSyncController: NSObject, ObservableObject {
             return
         }
 
+        await sendQueuedLegacyChanges(to: peers)
+        // A pin goes after the queue, which may be carrying the note it is for.
+        await sendWaitingNotePins(to: peers)
+        await updatePendingCount()
+        finishLegacyFlushAndSchedulePendingIfNeeded()
+    }
+
+    private func sendQueuedLegacyChanges(to peers: [MCPeerID]) async {
         guard checkedPublicationLeaseCount == 0, !recoveryRequested,
-              let queuedEnvelope = await syncEngine.nextEnvelope(limit: Int.max) else {
-            await updatePendingCount()
-            finishLegacyFlushAndSchedulePendingIfNeeded()
-            return
-        }
+              let queuedEnvelope = await syncEngine.nextEnvelope(limit: Int.max) else { return }
 
         // The committed journal owns coupled body/marker work. Do not let a
         // legacy note snapshot or a later marker bypass its pending group.
         let envelope = ordinaryLegacyEnvelope(queuedEnvelope, to: peers)
         guard !isOutboundSuspendedForRecovery, !recoveryRequested, checkedPublicationLeaseCount == 0,
-              !envelope.changes.isEmpty || !envelope.acknowledgedChangeIDs.isEmpty else {
-            await updatePendingCount()
-            finishLegacyFlushAndSchedulePendingIfNeeded()
-            return
+              !envelope.changes.isEmpty || !envelope.acknowledgedChangeIDs.isEmpty else { return }
+        await sendLegacyEnvelope(envelope, to: peers)
+    }
+
+    /// Note pins wait in the journal saved with the note, not in the queue, so
+    /// a text conflict, a paused sync or queue recovery cannot change them.
+    private func sendWaitingNotePins(to peers: [MCPeerID]) async {
+        guard !isOutboundSuspendedForRecovery, !recoveryRequested, checkedPublicationLeaseCount == 0,
+              let owner = pinnedTextOutboundOwner,
+              let withheld = ordinaryWithheldNoteIDs(for: peers) else { return }
+        do {
+            let pins = try owner.pendingNotePinChanges().filter { change in
+                change.targetID.map { !withheld.contains($0) } ?? false
+            }
+            guard !pins.isEmpty else { return }
+            await sendLegacyEnvelope(SyncEnvelope(senderDeviceID: currentDeviceID, changes: pins), to: peers)
+        } catch {
+            lastErrorMessage = "Unable to prepare pending note pins."
         }
+    }
+
+    private func sendLegacyEnvelope(_ envelope: SyncEnvelope, to peers: [MCPeerID]) async {
         do {
             let payload = try JSONEncoder().encode(envelope)
             let data = try MultipeerSyncMessageCoding.encode(kind: .legacySyncEnvelope, payload: payload)
@@ -1088,9 +1109,6 @@ final class MyRAMSyncController: NSObject, ObservableObject {
         } catch {
             lastErrorMessage = "Unable to sync nearby changes."
         }
-
-        await updatePendingCount()
-        finishLegacyFlushAndSchedulePendingIfNeeded()
     }
 
     private func sendTransportData(_ data: Data, toPeers peers: [MCPeerID], mode: MCSessionSendDataMode) async throws {
@@ -1370,7 +1388,7 @@ final class MyRAMSyncController: NSObject, ObservableObject {
             guard !withheld.isEmpty else { return true }
             switch change.entityType {
             case .item:
-                guard let noteID = change.targetID else { return false }
+                guard let noteID = UUID(uuidString: change.entityID) else { return false }
                 return !withheld.contains(noteID)
             case .marker:
                 guard let payload = try? MyRAMSyncPayloadCoding.decodePinnedThought(from: change.payload),
@@ -1674,7 +1692,7 @@ final class MyRAMSyncController: NSObject, ObservableObject {
             if didDequeue {
                 await onFlushLocalConvergenceRequested?()
                 await flushUnsentBatches()
-                if await syncEngine.pendingChangeCount() > 0 {
+                if await hasWaitingLegacyChanges() {
                     await requestLegacyFlush()
                 }
             }
@@ -2972,7 +2990,25 @@ extension MyRAMSyncController: MCSessionDelegate {
         }
     }
 
+    private func hasWaitingLegacyChanges() async -> Bool {
+        if await syncEngine.pendingChangeCount() > 0 { return true }
+        return ((try? pinnedTextOutboundOwner?.pendingNotePinChanges()) ?? []).isEmpty == false
+    }
+
+    /// A pin whose acknowledgement cannot be saved yet keeps waiting. It is sent
+    /// again with the next flush, and the peer acknowledges it again.
+    private func acknowledgeNotePins(_ changeIDs: [UUID]) {
+        do {
+            _ = try pinnedTextOutboundOwner?.acknowledge(Set(changeIDs))
+        } catch MacLegacyOutboundOwner.AdmissionError.dirtyContext {
+            return
+        } catch {
+            lastErrorMessage = "Unable to confirm nearby sync."
+        }
+    }
+
     private func receiveLegacyEnvelope(_ envelope: SyncEnvelope, from peerID: MCPeerID) async {
+        acknowledgeNotePins(envelope.acknowledgedChangeIDs)
         let preparation = await syncEngine.prepareIncomingEnvelope(envelope)
         if !preparation.acknowledgedLocalChanges.isEmpty {
             await onLocalChangesAcknowledged?(preparation.acknowledgedLocalChanges)

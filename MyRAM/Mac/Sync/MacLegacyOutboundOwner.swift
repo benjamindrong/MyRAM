@@ -192,6 +192,16 @@ final class MacLegacyOutboundOwner {
         }
     }
 
+    /// Drops the waiting pin of a note that is being removed for good. The
+    /// caller's save removes both together.
+    static func stageNotePinRetirement(noteID: UUID, in context: ModelContext) throws {
+        for record in try context.fetch(FetchDescriptor<MacLegacyOutboundJournalRecord>()) {
+            let pins = try decodeNotePins(from: record)
+            let kept = pins.filter { $0.targetID != noteID }
+            if kept.count != pins.count { record.encodedNotePins = try JSONEncoder().encode(kept) }
+        }
+    }
+
     /// Whole-note pin changes no peer has acknowledged yet.
     func pendingNotePinChanges() throws -> [SyncChange] {
         try sendableNotePins(from: load().record)
