@@ -182,7 +182,7 @@
         {
           "path": "MyRAM/Mac/Sync/MacLegacyOutboundOwner.swift",
           "before": "100644 blob b81b53a8a44f4ac59366654876814bdaa344419a",
-          "after": "100644 blob a87ba24885b2c4257cf8159ecfbc1693e36fba77",
+          "after": "100644 blob 717ed8283ec3bd496132df06210df9dd7aafb7dd",
           "reason": "Save a whole-note pin with its waiting change in the existing journal; pinned-text groups are unchanged."
         },
         {
@@ -260,7 +260,7 @@
         {
           "path": "MyRAMMacTests/MacLegacyOutboundOwnerTests.swift",
           "before": "100644 blob fb9f15b60a8671920019a653768392a54c2e45ee",
-          "after": "100644 blob 0e012aa41b73b6e0607d95551ec9999f149b205c",
+          "after": "100644 blob b1891cd9a54dd2bf066c9f722d881f0be6bfd687",
           "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision."
         },
         {
