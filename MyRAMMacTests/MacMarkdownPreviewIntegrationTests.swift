@@ -641,22 +641,33 @@ final class MacMarkdownPreviewIntegrationTests: XCTestCase {
         defer { controller.stopNetworking() }
         let widgets = MyRAMWidgetHostCoordinator(container: container, observedContext: context, platform: .macOS)
         let adapter = MacNotePersistenceAdapter(context: context)
-        func list() throws -> MacNoteListView {
-            MacNoteListView(notes: try adapter.loadNotes(), selectedNoteID: nil, syncController: controller,
+        func list(_ notes: [Note]) -> MacNoteListView {
+            MacNoteListView(notes: notes, selectedNoteID: nil, syncController: controller,
                 widgetCoordinator: widgets, conflictStore: store, resolveConflict: { _, _ in }, onSelect: { _ in },
                 onSetPinned: { noteID, isPinned in _ = try? controller.setNotePinned(noteID: noteID, isPinned) },
                 onCreateNote: {})
         }
-        let surface = NSHostingView(rootView: try list())
+        let surface = NSHostingView(rootView: list(try adapter.loadNotes()))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 420),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = surface
         window.makeKeyAndOrderFront(nil)
-        defer { window.orderOut(nil) }
+        defer {
+            // The list must let go of its notes before their store is released.
+            withExtendedLifetime(container) {
+                surface.rootView = list([])
+                surface.layoutSubtreeIfNeeded()
+                drainMainRunLoop()
+                window.orderOut(nil)
+                window.contentView = nil
+                window.close()
+                drainMainRunLoop()
+            }
+        }
 
         func capture(_ stage: String) async throws {
-            surface.rootView = try list()
+            surface.rootView = list(try adapter.loadNotes())
             surface.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(300))
             let attachment = XCTAttachment(data: try ownedEditorPNG(surface, window: window),
