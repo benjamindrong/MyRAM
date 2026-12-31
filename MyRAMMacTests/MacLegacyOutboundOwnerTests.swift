@@ -2370,6 +2370,28 @@ final class MacLegacyOutboundOwnerTests: XCTestCase {
         }
     }
 
+    func testRAM27DeletedNoteKeepsItsPinUnsentUntilRestored() throws {
+        try withFixture { container, conflicts, _ in
+            let context = container.mainContext
+            let note = try insertNote(context)
+            let owner = MacLegacyOutboundOwner(context: context, conflictStore: conflicts, deviceID: "mac")
+            XCTAssertTrue(try owner.setNotePinned(noteID: note.id, true))
+            let waiting = try owner.pendingNotePinChanges()
+            XCTAssertEqual(waiting.count, 1)
+
+            note.deletedAt = .now
+            try context.save()
+            XCTAssertTrue(try owner.pendingNotePinChanges().isEmpty)
+            XCTAssertEqual(try owner.pendingCount(), 0)
+            XCTAssertThrowsError(try owner.setNotePinned(noteID: note.id, false))
+
+            note.deletedAt = nil
+            try context.save()
+            XCTAssertEqual(try owner.pendingNotePinChanges(), waiting)
+            XCTAssertEqual(try owner.pendingCount(), 1)
+        }
+    }
+
     func testRAM27StoreFromBeforePinRevisionsKeepsItsPins() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -153,7 +153,7 @@ final class MacLegacyOutboundOwner {
 
     func pendingCount() throws -> Int {
         let (record, groups) = try load()
-        return try groups.reduce(0) { $0 + $1.entries.count } + Self.decodeNotePins(from: record).count
+        return try groups.reduce(0) { $0 + $1.entries.count } + sendableNotePins(from: record).count
     }
 
     @discardableResult
@@ -194,7 +194,20 @@ final class MacLegacyOutboundOwner {
 
     /// Whole-note pin changes no peer has acknowledged yet.
     func pendingNotePinChanges() throws -> [SyncChange] {
-        try Self.decodeNotePins(from: load().record)
+        try sendableNotePins(from: load().record)
+    }
+
+    /// A peer that no longer has a deleted note could never accept its pin, so
+    /// the pin stays saved but unsent unless the note is restored.
+    private func sendableNotePins(from record: MacLegacyOutboundJournalRecord?) throws -> [SyncChange] {
+        let pins = try Self.decodeNotePins(from: record)
+        guard !pins.isEmpty else { return [] }
+        let noteIDs = pins.compactMap(\.targetID)
+        let descriptor = FetchDescriptor<Note>(predicate: #Predicate {
+            noteIDs.contains($0.id) && $0.deletedAt == nil
+        })
+        let liveNoteIDs = Set(try context.fetch(descriptor).map(\.id))
+        return pins.filter { $0.targetID.map(liveNoteIDs.contains) ?? false }
     }
 
     /// Capture against an immutable body and pin preimage, then use the same
