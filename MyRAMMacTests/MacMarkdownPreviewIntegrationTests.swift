@@ -653,17 +653,16 @@ final class MacMarkdownPreviewIntegrationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = surface
         window.makeKeyAndOrderFront(nil)
-        defer {
+        addTeardownBlock { @MainActor in
             // The list must let go of its notes before their store is released.
-            withExtendedLifetime(container) {
-                surface.rootView = list([])
-                surface.layoutSubtreeIfNeeded()
-                drainMainRunLoop()
-                window.orderOut(nil)
-                window.contentView = nil
-                window.close()
-                drainMainRunLoop()
-            }
+            surface.rootView = list([])
+            surface.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+            try await Task.sleep(for: .milliseconds(100))
+            withExtendedLifetime(container) {}
         }
 
         func capture(_ stage: String) async throws {
