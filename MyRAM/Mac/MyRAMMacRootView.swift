@@ -1573,7 +1573,7 @@ struct MacSelectedEditorReloader {
     }
 }
 
-private struct MacNoteListView: View {
+struct MacNoteListView: View {
     let notes: [Note]
     let selectedNoteID: UUID?
     @ObservedObject var syncController: MacSyncBatchController

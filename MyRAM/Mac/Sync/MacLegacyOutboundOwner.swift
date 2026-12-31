@@ -194,8 +194,7 @@ final class MacLegacyOutboundOwner {
 
     /// Whole-note pin changes no peer has acknowledged yet.
     func pendingNotePinChanges() throws -> [SyncChange] {
-        try requireCleanContext()
-        return try Self.decodeNotePins(from: load().record)
+        try Self.decodeNotePins(from: load().record)
     }
 
     /// Capture against an immutable body and pin preimage, then use the same

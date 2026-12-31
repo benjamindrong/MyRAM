@@ -73,7 +73,7 @@ final class MacSyncBatchControllerTests: XCTestCase {
     private struct RAM27Device {
         let container: ModelContainer
         let note: Note
-        var context: ModelContext { container.mainContext }
+        @MainActor var context: ModelContext { container.mainContext }
     }
 
     private func makeRAM27Device(noteID: UUID, modifiedAt: Date, body: String = "Body") throws -> RAM27Device {
@@ -177,6 +177,11 @@ final class MacSyncBatchControllerTests: XCTestCase {
         XCTAssertEqual(mac.note.isPinned, false)
         XCTAssertEqual(mac.note.modifiedAt, Date(timeIntervalSince1970: 5_000))
         XCTAssertEqual(mac.note.content, "Body")
+
+        // With nothing waiting, an unsaved edit is not a delivery problem.
+        mac.note.title = "Still typing"
+        controller.flushPendingBatch()
+        XCTAssertNil(controller.legacyDeliveryError)
     }
 
     func testRAM27ConcurrentPinChangesPickTheSameWinnerInEitherOrder() throws {
