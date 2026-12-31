@@ -152,12 +152,50 @@ final class MacLegacyOutboundOwner {
     }
 
     func pendingCount() throws -> Int {
-        try load().groups.reduce(0) { $0 + $1.entries.count }
+        let (record, groups) = try load()
+        return try groups.reduce(0) { $0 + $1.entries.count } + Self.decodeNotePins(from: record).count
     }
 
     @discardableResult
     func mutate(noteID: UUID, _ mutation: Mutation) throws -> Bool {
         try mutate(noteID: noteID, mutation, transfer: nil)
+    }
+
+    /// Pin or unpin a whole note and record the change to send, in one save.
+    /// Only the latest pin matters, so it replaces one still waiting for this
+    /// note. Pinned-text groups are ordered separately and never wait for it.
+    @discardableResult
+    func setNotePinned(noteID: UUID, _ isPinned: Bool) throws -> Bool {
+        try requireCleanContext()
+        let descriptor = FetchDescriptor<Note>(predicate: #Predicate { $0.id == noteID })
+        guard let note = try context.fetch(descriptor).first, note.deletedAt == nil else {
+            throw AdmissionError.missingNote
+        }
+        let record = try load().record
+        let pending = try Self.decodeNotePins(from: record)
+        let original = note.pinState
+        guard note.changePin(to: isPinned, deviceID: deviceID) else { return false }
+        do {
+            guard let payload = MyRAMLegacySyncPayloadBuilder.notePinPayload(note: note) else {
+                throw AdmissionError.invalidJournal
+            }
+            let entityID = MyRAMNotePinSyncPayload.entityID(noteID: noteID)
+            let change = SyncChange(entityType: .item, entityID: entityID, operation: .upsert,
+                payload: try MyRAMSyncPayloadCoding.encode(payload), updatedAt: now(), originDeviceID: deviceID)
+            try save(record: record, notePins: pending.filter { $0.entityID != entityID } + [change])
+            return true
+        } catch {
+            note.replacePin(with: original)
+            context.rollback()
+            guard !context.hasChanges, note.pinState == original else { throw AdmissionError.restorationFailed }
+            throw error
+        }
+    }
+
+    /// Whole-note pin changes no peer has acknowledged yet.
+    func pendingNotePinChanges() throws -> [SyncChange] {
+        try requireCleanContext()
+        return try Self.decodeNotePins(from: load().record)
     }
 
     /// Capture against an immutable body and pin preimage, then use the same
@@ -814,9 +852,12 @@ final class MacLegacyOutboundOwner {
             updated[groupIndex].entries.removeAll { exactIDs.contains($0.change.id) }
             count += acknowledged.count
         }
+        let pendingNotePins = try Self.decodeNotePins(from: record)
+        let notePins = pendingNotePins.filter { !ids.contains($0.id) }
+        count += pendingNotePins.count - notePins.count
         guard count > 0 else { return 0 }
         updated.removeAll { $0.entries.isEmpty }
-        do { try save(record: record, groups: updated) }
+        do { try save(record: record, groups: updated, notePins: notePins) }
         catch { context.rollback(); throw error }
         return count
     }
@@ -878,6 +919,14 @@ final class MacLegacyOutboundOwner {
         return (record, groups)
     }
 
+    private static func decodeNotePins(from record: MacLegacyOutboundJournalRecord?) throws -> [SyncChange] {
+        guard let encoded = record?.encodedNotePins else { return [] }
+        let changes = try JSONDecoder().decode([SyncChange].self, from: encoded)
+        guard changes.allSatisfy({ MyRAMSyncPayloadCoding.notePin(in: $0) != nil }),
+              Set(changes.map(\.entityID)).count == changes.count else { throw AdmissionError.invalidJournal }
+        return changes
+    }
+
     private static func validateTransferGroup(_ group: Group) throws {
         guard let changes = group.transferBodyChanges else {
             guard group.transferBootstrapBaseline == nil, group.deliveryBatches == nil else { throw AdmissionError.invalidJournal }
@@ -895,14 +944,22 @@ final class MacLegacyOutboundOwner {
         } catch { throw AdmissionError.invalidJournal }
     }
 
-    private func save(record: MacLegacyOutboundJournalRecord?, groups: [Group]) throws {
-        try save(record: record, encoded: JSONEncoder().encode(groups))
+    private func save(record: MacLegacyOutboundJournalRecord?, groups: [Group], notePins: [SyncChange]? = nil) throws {
+        try save(record: record, encoded: JSONEncoder().encode(groups), notePins: notePins)
     }
 
-    private func save(record: MacLegacyOutboundJournalRecord?, encoded: Data) throws {
+    private func save(record: MacLegacyOutboundJournalRecord?, notePins: [SyncChange]) throws {
+        try save(record: record, encoded: record?.encodedGroups ?? JSONEncoder().encode([Group]()), notePins: notePins)
+    }
+
+    /// Omitting `notePins` leaves the waiting note pins as they are.
+    private func save(record: MacLegacyOutboundJournalRecord?, encoded: Data, notePins: [SyncChange]? = nil) throws {
+        let encodedNotePins = try notePins.map { try JSONEncoder().encode($0) }
         if let record {
             let original = record.encodedGroups
-            record.encodedGroups = encoded
+            let originalNotePins = record.encodedNotePins
+            if original != encoded { record.encodedGroups = encoded }
+            if let encodedNotePins { record.encodedNotePins = encodedNotePins }
             do {
                 try performSave()
             } catch {
@@ -910,10 +967,13 @@ final class MacLegacyOutboundOwner {
                 // A failed save must not leak changed journal bytes into the
                 // registered record, even when SwiftData clears hasChanges.
                 if record.encodedGroups != original { record.encodedGroups = original }
+                if record.encodedNotePins != originalNotePins { record.encodedNotePins = originalNotePins }
                 throw error
             }
         } else {
-            context.insert(MacLegacyOutboundJournalRecord(encodedGroups: encoded))
+            let record = MacLegacyOutboundJournalRecord(encodedGroups: encoded)
+            record.encodedNotePins = encodedNotePins
+            context.insert(record)
             try performSave()
         }
     }

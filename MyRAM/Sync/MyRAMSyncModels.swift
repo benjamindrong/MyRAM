@@ -1,5 +1,6 @@
 import Foundation
 import Dispatch
+import NearbySyncCore
 
 enum MyRAMSyncPayloadKind: String, Codable {
     case note
@@ -7,6 +8,7 @@ enum MyRAMSyncPayloadKind: String, Codable {
     case pinnedThought
     case photoAttachment
     case syncConflict
+    case notePin
 }
 
 struct MyRAMNoteSyncPayload: Codable, Equatable {
@@ -16,6 +18,8 @@ struct MyRAMNoteSyncPayload: Codable, Equatable {
     let content: String
     let richTextContentData: Data?
     let isPinned: Bool
+    /// Absent from senders that do not record pin revisions.
+    let pinRevision: NotePinRevision?
     let createdAt: Date
     let modifiedAt: Date
     let deletedAt: Date?
@@ -36,6 +40,7 @@ struct MyRAMNoteSyncPayload: Codable, Equatable {
         content = note.content
         richTextContentData = note.richTextContentData
         isPinned = note.isPinned ?? false
+        pinRevision = note.pinRevision
         createdAt = note.createdAt
         modifiedAt = note.modifiedAt
         deletedAt = note.deletedAt
@@ -43,6 +48,44 @@ struct MyRAMNoteSyncPayload: Codable, Equatable {
         self.baseTitle = baseTitle
         self.baseContent = baseContent
         self.baseRichTextContentData = baseRichTextContentData
+    }
+}
+
+extension MyRAMNoteSyncPayload {
+    var pinState: NotePinState { NotePinState(isPinned: isPinned, revision: pinRevision) }
+}
+
+/// One whole-note pin change, without the note's content. It travels as an
+/// ordinary note change; a version that cannot read it does not acknowledge
+/// it, so it stays queued instead of being mistaken for the note itself.
+/// Queues keep one change per target, so a pin has a target of its own and
+/// can never replace a pending change to the note's content.
+struct MyRAMNotePinSyncPayload: Codable, Equatable {
+    let kind: MyRAMSyncPayloadKind
+    let id: UUID
+    let isPinned: Bool
+    let pinRevision: NotePinRevision
+
+    init(id: UUID, isPinned: Bool, pinRevision: NotePinRevision) {
+        kind = .notePin
+        self.id = id
+        self.isPinned = isPinned
+        self.pinRevision = pinRevision
+    }
+
+    var pinState: NotePinState { NotePinState(isPinned: isPinned, revision: pinRevision) }
+
+    static let entityIDSuffix = "/pin"
+    static func entityID(noteID: UUID) -> String { noteID.uuidString + entityIDSuffix }
+}
+
+extension SyncChange {
+    /// The ID of the item this change is about. For a note's pin that is the note.
+    var targetID: UUID? {
+        guard entityType == .item, entityID.hasSuffix(MyRAMNotePinSyncPayload.entityIDSuffix) else {
+            return UUID(uuidString: entityID)
+        }
+        return UUID(uuidString: String(entityID.dropLast(MyRAMNotePinSyncPayload.entityIDSuffix.count)))
     }
 }
 
@@ -164,6 +207,10 @@ enum MyRAMSyncPayloadCoding {
         try encoder.encode(payload)
     }
 
+    static func encode(_ payload: MyRAMNotePinSyncPayload) throws -> Data {
+        try encoder.encode(payload)
+    }
+
     static func encode(_ payload: MyRAMFolderSyncPayload) throws -> Data {
         try encoder.encode(payload)
     }
@@ -182,6 +229,15 @@ enum MyRAMSyncPayloadCoding {
 
     static func decodeNote(from data: Data) throws -> MyRAMNoteSyncPayload {
         try decoder.decode(MyRAMNoteSyncPayload.self, from: data)
+    }
+
+    /// The pin change carried by this change, or nil when it is anything else.
+    static func notePin(in change: SyncChange) -> MyRAMNotePinSyncPayload? {
+        guard change.entityType == .item, change.operation == .upsert,
+              let payload = try? decoder.decode(MyRAMNotePinSyncPayload.self, from: change.payload),
+              payload.kind == .notePin,
+              change.entityID == MyRAMNotePinSyncPayload.entityID(noteID: payload.id) else { return nil }
+        return payload
     }
 
     static func decodeFolder(from data: Data) throws -> MyRAMFolderSyncPayload {

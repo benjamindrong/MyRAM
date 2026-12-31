@@ -134,7 +134,8 @@ struct SyncPeerBootstrapSnapshot: Codable, Equatable, Sendable {
                     visibleUTF16Count: note.visibleUTF16Count,
                     tombstonedUTF16Count: note.tombstonedUTF16Count,
                     payloadByteCount: note.payloadByteCount,
-                    statePayloadData: note.statePayloadData
+                    statePayloadData: note.statePayloadData,
+                    pinRevision: note.pinRevision
                 )
             },
             historyCoverage: historyCoverage.filter {
@@ -330,6 +331,10 @@ struct SyncPeerBootstrapNoteSnapshot: Codable, Equatable, Sendable {
     // An explicitly empty list is distinct from an absent pinned-text state.
     let pinnedText: [SyncPeerBootstrapPinnedText]?
     let requiresAtomicPinnedTextBootstrap: Bool?
+    /// Absent from peers that do not record note pin revisions.
+    let pinRevision: NotePinRevision?
+
+    var pinState: NotePinState { NotePinState(isPinned: isPinned, revision: pinRevision) }
 
     init(
         id: UUID,
@@ -350,7 +355,8 @@ struct SyncPeerBootstrapNoteSnapshot: Codable, Equatable, Sendable {
         markRevision: UInt64? = nil,
         markStatePayloadData: Data? = nil,
         pinnedText: [SyncPeerBootstrapPinnedText]? = nil,
-        requiresAtomicPinnedTextBootstrap: Bool? = nil
+        requiresAtomicPinnedTextBootstrap: Bool? = nil,
+        pinRevision: NotePinRevision? = nil
     ) {
         self.id = id
         self.title = title
@@ -371,6 +377,7 @@ struct SyncPeerBootstrapNoteSnapshot: Codable, Equatable, Sendable {
         self.markStatePayloadData = markStatePayloadData
         self.pinnedText = pinnedText
         self.requiresAtomicPinnedTextBootstrap = requiresAtomicPinnedTextBootstrap
+        self.pinRevision = pinRevision
     }
 }
 
@@ -913,7 +920,8 @@ enum SyncPeerBootstrapSnapshotPersistence {
             pinnedText: includePinnedText && (forceTransferFence || note.requiresAtomicPinnedTextBootstrap == true)
                 ? pinProjection(note) : nil,
             requiresAtomicPinnedTextBootstrap: includePinnedText
-                ? (forceTransferFence || note.requiresAtomicPinnedTextBootstrap == true) : nil
+                ? (forceTransferFence || note.requiresAtomicPinnedTextBootstrap == true) : nil,
+            pinRevision: note.pinRevision
         )
     }
 
@@ -1244,6 +1252,9 @@ enum SyncPeerBootstrapSnapshotPersistence {
                     guard note.createdAt == noteSnapshot.createdAt else {
                         throw SyncPeerBootstrapError.conflictingNoteIdentity(noteSnapshot.id)
                     }
+                    // Pins are ordered by their own revisions, whatever the
+                    // two notes' text, dates or coverage turn out to be.
+                    if note.adoptSnapshotPin(noteSnapshot.pinState) { didMutate = true }
                     let bodyEquivalent = NoteSequenceStateExactText.matches(
                         note.content,
                         noteSnapshot.body
@@ -1433,7 +1444,7 @@ enum SyncPeerBootstrapSnapshotPersistence {
                         folder: noteSnapshot.folderID.flatMap { foldersByID[$0] }
                     )
                     note.id = noteSnapshot.id
-                    note.isPinned = noteSnapshot.isPinned
+                    note.replacePin(with: noteSnapshot.pinState)
                     note.createdAt = noteSnapshot.createdAt
                     note.modifiedAt = noteSnapshot.modifiedAt
                     note.deletedAt = noteSnapshot.deletedAt

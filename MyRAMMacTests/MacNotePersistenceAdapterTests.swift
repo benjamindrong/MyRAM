@@ -490,6 +490,27 @@ final class MacNotePersistenceAdapterTests: XCTestCase {
         XCTAssertEqual(notes.map(\.id), [newestNote.id, middleNote.id, oldestNote.id])
     }
 
+    func testRAM27LoadNotesListsPinnedNotesFirst() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let notes = (1...4).map { index -> Note in
+            let note = Note(title: "Note \(index)", content: "")
+            note.modifiedAt = Date(timeIntervalSince1970: Double(index) * 100)
+            context.insert(note)
+            return note
+        }
+        notes[0].changePin(to: true, deviceID: "mac")
+        notes[2].changePin(to: true, deviceID: "mac")
+        try context.save()
+        let adapter = MacNotePersistenceAdapter(context: context)
+
+        XCTAssertEqual(try adapter.loadNotes().map(\.title), ["Note 3", "Note 1", "Note 4", "Note 2"])
+
+        notes[2].changePin(to: false, deviceID: "mac")
+        try context.save()
+        XCTAssertEqual(try adapter.loadNotes().map(\.title), ["Note 1", "Note 4", "Note 3", "Note 2"])
+    }
+
     func testLoadNotesUsesDeterministicTieBreakersForEqualModifiedAtValues() throws {
         let container = try makeInMemoryContainer()
         let context = container.mainContext

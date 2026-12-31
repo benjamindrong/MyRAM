@@ -32,6 +32,7 @@ final class MacSyncBatchController: NSObject, ObservableObject, SyncConvergenceL
     @Published private(set) var lastSyncAt: Date?
     @Published private(set) var quarantinedWork: SyncConvergenceQuarantinedWork?
     @Published private(set) var pinnedTextRevision: UInt64 = 0
+    @Published private(set) var notePinRevision: UInt64 = 0
     @Published private(set) var legacyDeliveryError: String?
     @Published private(set) var authorizedCapturePeer: MacSyncDiscoveredPeer?
 
@@ -2109,6 +2110,19 @@ final class MacSyncBatchController: NSObject, ObservableObject, SyncConvergenceL
         return changed
     }
 
+    /// Pin or unpin a whole note through the same durable owner and delivery.
+    @discardableResult
+    func setNotePinned(noteID: UUID, _ isPinned: Bool) throws -> Bool {
+        try runtimeConfiguration.requireApplicationSync()
+        guard networkingLifecycle != .stopped else { throw CancellationError() }
+        let changed = try legacyOutboundOwner.setNotePinned(noteID: noteID, isPinned)
+        if changed {
+            notePinRevision &+= 1
+            flushLegacyPending()
+        }
+        return changed
+    }
+
     /// The editor entry point has the same journal owner as marker-only actions.
     /// Offline transfers remain durable; transport activation is never inferred
     /// from a connection or from the existence of a legacy peer.
@@ -2270,7 +2284,8 @@ final class MacSyncBatchController: NSObject, ObservableObject, SyncConvergenceL
             // admission boundary, not a property of a successful network send.
             try legacyOutboundOwner.materializeTombstones()
             let notes = try legacyOutboundOwner.pendingNoteIDs()
-            guard !notes.isEmpty else {
+            let notePins = try legacyOutboundOwner.pendingNotePinChanges()
+            guard !notes.isEmpty || !notePins.isEmpty else {
                 legacyDeliveryError = nil
                 cancelLegacyRetry()
                 return
@@ -2303,18 +2318,30 @@ final class MacSyncBatchController: NSObject, ObservableObject, SyncConvergenceL
                     }
                     let changes = try legacyOutboundOwner.prepareDispatch(noteID: noteID)
                     guard !changes.isEmpty else { continue }
-                    let envelope = SyncEnvelope(senderDeviceID: legacyDeviceID, changes: changes)
-                    let payload = try JSONEncoder().encode(envelope)
-                    let data = try MultipeerSyncMessageCoding.encode(kind: .legacySyncEnvelope, payload: payload)
-                    try sendTransportData(data, peers, .reliable)
+                    try sendLegacyChanges(changes, to: peers)
                 } catch { failed = true }
             }
             legacyDeliveryError = failed ? "Unable to deliver pending pinned text." : nil
+            // A note withheld from this peer keeps its pin waiting too.
+            let sendablePins = notePins.filter { change in
+                change.targetID.map { !withheldNotes.contains($0) } ?? false
+            }
+            if !sendablePins.isEmpty {
+                do { try sendLegacyChanges(sendablePins, to: peers) }
+                catch { legacyDeliveryError = legacyDeliveryError ?? "Unable to deliver pending note pins." }
+            }
             scheduleLegacyRetry()
         } catch {
             legacyDeliveryError = "Unable to prepare pending pinned text."
             scheduleLegacyRetry()
         }
+    }
+
+    private func sendLegacyChanges(_ changes: [SyncChange], to peers: [MCPeerID]) throws {
+        let envelope = SyncEnvelope(senderDeviceID: legacyDeviceID, changes: changes)
+        let payload = try JSONEncoder().encode(envelope)
+        let data = try MultipeerSyncMessageCoding.encode(kind: .legacySyncEnvelope, payload: payload)
+        try sendTransportData(data, peers, .reliable)
     }
 
     private func receiveLegacyEnvelope(_ envelope: SyncEnvelope, from peerID: MCPeerID,
@@ -2348,6 +2375,7 @@ final class MacSyncBatchController: NSObject, ObservableObject, SyncConvergenceL
             if envelope.changes.contains(where: { $0.entityType == .marker && accepted.contains($0.id) }) {
                 pinnedTextRevision &+= 1
             }
+            if result.applyResult.didChangeNotePin { notePinRevision &+= 1 }
             let terminalChangeIDs = Set(
                 result.applyResult.outcomes
                     .filter(\.shouldAcknowledge)

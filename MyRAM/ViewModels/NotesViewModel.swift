@@ -53,7 +53,7 @@ private struct LegacyIncomingNoteSnapshot {
     let title: String
     let content: String
     let richTextContentData: Data?
-    let isPinned: Bool?
+    let pin: NotePinState
     let createdAt: Date
     let modifiedAt: Date
     let deletedAt: Date?
@@ -208,6 +208,7 @@ final class NotesViewModel: ObservableObject {
     private let pinnedTextOutboundOwner: MacLegacyOutboundOwner
     private let syncConflictService: MyRAMSyncConflictService
     private let saveContext: () throws -> Void
+    private let syncDeviceID: String
     private let saveLegacyIncomingApplyContext: (ModelContext) throws -> Void
     private let commitLegacyIncomingEffects: (LegacyIncomingBufferedEffects) throws -> Void
     private let syncBatchAccumulator: IPhoneSyncBatchAccumulator
@@ -281,13 +282,15 @@ final class NotesViewModel: ObservableObject {
         commitLegacyIncomingEffects: ((LegacyIncomingBufferedEffects) throws -> Void)? = nil
     ) {
         let resolvedSaveContext = saveContext ?? { try context.save() }
+        let syncDeviceID = (syncController as? MyRAMSyncController)?.currentDeviceID ?? MyRAMDeviceIdentity.currentDeviceID()
         self.context = context
+        self.syncDeviceID = syncDeviceID
         isStartupSyncRecoveryPending = defersModelInitializationUntilMigration
         self.syncController = syncController
         self.syncConflictStore = syncConflictStore
         self.pinnedTextOutboundOwner = MacLegacyOutboundOwner(
             context: context, conflictStore: syncConflictStore,
-            deviceID: (syncController as? MyRAMSyncController)?.currentDeviceID ?? MyRAMDeviceIdentity.currentDeviceID(),
+            deviceID: syncDeviceID,
             performSave: resolvedSaveContext
         )
         self.saveContext = resolvedSaveContext
@@ -1012,16 +1015,16 @@ final class NotesViewModel: ObservableObject {
 
     func setNotePinned(_ note: Note, isPinned: Bool) {
         guard note.deletedAt == nil, mayMutateNote(note) else { return }
-        let currentPinned = note.isPinned ?? false
-        guard currentPinned != isPinned else { return }
-        note.isPinned = isPinned
-        note.modifiedAt = .now
-        note.folder?.modifiedAt = .now
-        try? context.save()
-        recordNoteSyncChange(note)
-        if let folder = note.folder {
-            recordFolderSyncChange(folder)
+        let previousPin = note.pinState
+        guard note.changePin(to: isPinned, deviceID: syncDeviceID) else { return }
+        do {
+            try saveContext()
+        } catch {
+            note.replacePin(with: previousPin)
+            syncBatchErrorMessage = "Unable to \(isPinned ? "pin" : "unpin") the note."
+            return
         }
+        recordNotePinSyncChange(note)
         refreshCurrentFolderContent()
     }
 
@@ -2397,6 +2400,20 @@ final class NotesViewModel: ObservableObject {
         )
     }
 
+    /// Not held back by a text conflict: a pin change holds none of the note's text.
+    private func recordNotePinSyncChange(_ note: Note) {
+        guard !isApplyingRemoteSyncChange,
+              let pin = MyRAMLegacySyncPayloadBuilder.notePinPayload(note: note),
+              let payload = try? MyRAMSyncPayloadCoding.encode(pin) else { return }
+
+        syncController?.recordLocalChange(
+            entityType: .item,
+            entityID: MyRAMNotePinSyncPayload.entityID(noteID: note.id),
+            payload: payload,
+            updatedAt: .now
+        )
+    }
+
     private func prepareLocalNoteEdit(
         noteID: UUID,
         oldTitle: String,
@@ -2899,6 +2916,13 @@ final class NotesViewModel: ObservableObject {
             }
 
         case .item:
+            if let pin = MyRAMSyncPayloadCoding.notePin(in: change) {
+                if try fetchNote(withID: pin.id, in: self.context) != nil,
+                   try fetchNote(withID: pin.id, in: context) == nil {
+                    throw CocoaError(.fileNoSuchFile)
+                }
+                return
+            }
             guard let payload = try? MyRAMSyncPayloadCoding.decodeNote(from: change.payload) else { throw CocoaError(.fileReadCorruptFile) }
             let isolatedNote = try fetchNote(withID: payload.id, in: context)
             if change.operation == .delete {
@@ -2958,7 +2982,10 @@ final class NotesViewModel: ObservableObject {
                 }
             }
         case .item:
-            break
+            if let pin = MyRAMSyncPayloadCoding.notePin(in: change),
+               try fetchNote(withID: pin.id, in: context)?.adoptPin(pin.pinState) == true {
+                try context.save()
+            }
         case .marker:
             if let payload = try? MyRAMSyncPayloadCoding.decodePinnedThought(from: change.payload) {
                 _ = try fetchPinnedThought(withID: payload.id, in: context)
@@ -3002,7 +3029,7 @@ final class NotesViewModel: ObservableObject {
             title: payload.title,
             content: payload.content,
             richTextContentData: payload.richTextContentData,
-            isPinned: payload.isPinned,
+            pin: mainNote.pinState.accepting(payload.pinState),
             createdAt: payload.createdAt,
             modifiedAt: payload.modifiedAt,
             deletedAt: payload.deletedAt,
@@ -3026,7 +3053,7 @@ final class NotesViewModel: ObservableObject {
             title: mainNote.title,
             content: mainNote.content,
             richTextContentData: mainNote.richTextContentData,
-            isPinned: mainNote.isPinned,
+            pin: mainNote.pinState,
             createdAt: mainNote.createdAt,
             modifiedAt: mainNote.modifiedAt,
             deletedAt: mainNote.deletedAt,
@@ -3063,7 +3090,7 @@ final class NotesViewModel: ObservableObject {
             title: note.title,
             content: note.content,
             richTextContentData: note.richTextContentData,
-            isPinned: note.isPinned,
+            pin: note.pinState,
             createdAt: note.createdAt,
             modifiedAt: note.modifiedAt,
             deletedAt: note.deletedAt,
@@ -3106,7 +3133,7 @@ final class NotesViewModel: ObservableObject {
         }
         note.title = snapshot.title
         note.richTextContentData = snapshot.richTextContentData
-        note.isPinned = snapshot.isPinned
+        note.replacePin(with: snapshot.pin)
         note.createdAt = snapshot.createdAt
         note.modifiedAt = snapshot.modifiedAt
         note.deletedAt = snapshot.deletedAt

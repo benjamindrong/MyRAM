@@ -267,7 +267,7 @@ final class SwiftDataNoteSequenceStateStoreTests: XCTestCase {
         let note = Note(title: "Title", content: "Body", folder: folder)
         note.id = UUID()
         note.richTextContentData = Data([0x01, 0x02, 0x03])
-        note.isPinned = true
+        note.replacePin(with: NotePinState(isPinned: true, revision: nil))
         note.createdAt = Date(timeIntervalSinceReferenceDate: 111)
         note.modifiedAt = Date(timeIntervalSinceReferenceDate: 222)
         note.deletedAt = Date(timeIntervalSinceReferenceDate: 333)

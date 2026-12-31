@@ -105,6 +105,10 @@ struct MyRAMMacRootView: View {
             // Marker-only refresh never reloads the body buffer or title draft.
             refreshNotesAfterSave()
         }
+        .onChange(of: syncController.notePinRevision) { _, _ in
+            // A pin only reorders and marks the list; the open note is untouched.
+            refreshNotesAfterSave()
+        }
         .focusedSceneValue(\.markdownCommandActions, markdownCommandActions)
         .focusedSceneValue(\.macFormattingActions, macFormattingActions)
         .focusedSceneValue(\.macNoteViewZoom, $noteViewZoom)
@@ -152,6 +156,7 @@ struct MyRAMMacRootView: View {
                 conflictStore: syncConflictStore,
                 resolveConflict: resolveMacSyncConflict,
                 onSelect: selectNote,
+                onSetPinned: setNotePinned,
                 onCreateNote: createNote
             )
         } detail: {
@@ -1204,6 +1209,19 @@ struct MyRAMMacRootView: View {
         }
     }
 
+    /// Pinning needs a saved store but not the editor, so any listed note can
+    /// be pinned while another one is open.
+    private func setNotePinned(_ noteID: UUID, _ isPinned: Bool) {
+        Task { @MainActor in
+            guard await flushPendingSave() else { return }
+            do {
+                try syncController.setNotePinned(noteID: noteID, isPinned)
+            } catch {
+                saveError = "Unable to \(isPinned ? "pin" : "unpin") the note. Try again."
+            }
+        }
+    }
+
     private func pinSelectedBodyText(_ noteID: UUID) throws -> MacPinSelectionAction {
         guard selectedNoteID == noteID, markdownEditorMode == .edit,
               syncController.applicationSyncEnabled,
@@ -1563,6 +1581,7 @@ private struct MacNoteListView: View {
     let conflictStore: SyncConflictStore
     let resolveConflict: (SyncConflictVersion, MacSyncConflictResolutionAction) async throws -> Void
     let onSelect: (Note) -> Void
+    let onSetPinned: (UUID, Bool) -> Void
     let onCreateNote: () -> Void
 
     var body: some View {
@@ -1585,14 +1604,24 @@ private struct MacNoteListView: View {
                     Button {
                         onSelect(note)
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(displayTitle(for: note))
-                                .font(.headline)
-                                .lineLimit(1)
-                            Text(displayPreview(for: note))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
+                        HStack(alignment: .top, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(displayTitle(for: note))
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                Text(displayPreview(for: note))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            if note.isPinned == true {
+                                Image(systemName: "pin.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.top, 2)
+                                    .accessibilityLabel("Pinned")
+                            }
                         }
                         .padding(.vertical, 6)
                         .padding(.horizontal, 8)
@@ -1604,6 +1633,9 @@ private struct MacNoteListView: View {
                     .buttonStyle(.plain)
                     .tag(note.id)
                     .contextMenu {
+                        Button(note.isPinned == true ? "Unpin" : "Pin") {
+                            onSetPinned(note.id, note.isPinned != true)
+                        }
                         MyRAMWidgetSelectionButton(
                             coordinator: widgetCoordinator,
                             noteID: note.id

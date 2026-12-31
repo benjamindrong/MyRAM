@@ -33,6 +33,7 @@ enum MyRAMLegacySyncChangeValidator {
     }
 
     private static func validateNote(_ change: SyncChange) -> MyRAMLegacySyncChangeValidationResult {
+        if MyRAMSyncPayloadCoding.notePin(in: change) != nil { return .valid }
         guard let payload = try? MyRAMSyncPayloadCoding.decodeNote(from: change.payload) else {
             return .invalid(.malformedPayload)
         }

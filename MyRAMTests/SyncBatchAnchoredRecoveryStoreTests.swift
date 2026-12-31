@@ -230,7 +230,7 @@ final class SyncBatchAnchoredRecoveryStoreTests: XCTestCase {
     let noteSnapshot = try XCTUnwrap(fixture.snapshot.notes.first)
     let existing = Note(title: noteSnapshot.title, content: noteSnapshot.body)
     existing.id = noteSnapshot.id
-    existing.isPinned = noteSnapshot.isPinned
+    existing.replacePin(with: noteSnapshot.pinState)
     existing.createdAt = noteSnapshot.createdAt
     existing.modifiedAt = noteSnapshot.modifiedAt
     existing.deletedAt = noteSnapshot.deletedAt

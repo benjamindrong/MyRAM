@@ -239,6 +239,40 @@ final class PendingSyncRecoveryTests: XCTestCase {
         XCTAssertNotNil(payload.deletedAt)
     }
 
+    func testRAM27StateBuilderRebuildsAPendingPinWithItsRevision() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let conflictFileURL = temporaryConflictURL()
+        defer { try? FileManager.default.removeItem(at: conflictFileURL.deletingLastPathComponent()) }
+        let note = Note(title: "Pinned note", content: "Body")
+        note.changePin(to: true, deviceID: "current-device")
+        context.insert(note)
+        try context.save()
+        let pin = try XCTUnwrap(MyRAMLegacySyncPayloadBuilder.notePinPayload(note: note))
+        let pending = SyncChange(
+            entityType: .item,
+            entityID: MyRAMNotePinSyncPayload.entityID(noteID: note.id),
+            operation: .upsert,
+            payload: try MyRAMSyncPayloadCoding.encode(pin),
+            updatedAt: Date(timeIntervalSince1970: 10),
+            originDeviceID: "current-device"
+        )
+
+        let replacement = try SyncRecoveryStateBuilder.build(
+            context: context,
+            conflictStore: SyncConflictStore(fileURL: conflictFileURL),
+            legacySnapshot: SyncQueueSnapshot(pendingChanges: [pending]),
+            unsentBatches: [],
+            localConvergenceBatches: [],
+            currentDeviceID: "current-device",
+            recoveryTimestamp: Date(timeIntervalSince1970: 200)
+        )
+
+        let rebuilt = try XCTUnwrap(replacement.legacySnapshot.pendingChanges.first)
+        XCTAssertEqual(replacement.legacySnapshot.pendingChanges.count, 1)
+        XCTAssertEqual(try MyRAMSyncPayloadCoding.decodeNote(from: rebuilt.payload).pinState, note.pinState)
+    }
+
     func testStateBuilderRejectsInvalidLegacyEntityID() throws {
         let container = try makeContainer()
         let context = container.mainContext

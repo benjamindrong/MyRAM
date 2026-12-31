@@ -39,6 +39,13 @@ enum MyRAMLegacySyncPayloadBuilder {
         )
     }
 
+    /// Nil until the note's pin has a recorded change to send.
+    static func notePinPayload(note: Note) -> MyRAMNotePinSyncPayload? {
+        note.pinRevision.map {
+            MyRAMNotePinSyncPayload(id: note.id, isPinned: note.isPinned ?? false, pinRevision: $0)
+        }
+    }
+
     static func change(folder: Folder, updatedAt: Date? = nil, originDeviceID: String) throws -> SyncChange {
         try change(
             entityType: .collection,

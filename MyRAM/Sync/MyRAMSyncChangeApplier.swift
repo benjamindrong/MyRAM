@@ -4,6 +4,7 @@ import SwiftData
 
 struct MyRAMSyncApplyResult: Equatable {
     var shouldRefreshActiveNote = false
+    var didChangeNotePin = false
     var deletedCurrentNoteID: UUID?
     var currentFolderReplacementID: UUID?
     var preservedConflicts: [SyncConflictVersion] = []
@@ -11,6 +12,7 @@ struct MyRAMSyncApplyResult: Equatable {
 
     mutating func merge(_ other: MyRAMSyncApplyResult) {
         shouldRefreshActiveNote = shouldRefreshActiveNote || other.shouldRefreshActiveNote
+        didChangeNotePin = didChangeNotePin || other.didChangeNotePin
         deletedCurrentNoteID = deletedCurrentNoteID ?? other.deletedCurrentNoteID
         currentFolderReplacementID = currentFolderReplacementID ?? other.currentFolderReplacementID
         preservedConflicts.append(contentsOf: other.preservedConflicts)
@@ -376,6 +378,18 @@ final class MyRAMSyncChangeApplier {
             return (MyRAMSyncApplyResult(), .rejectedInvalidState)
         }
 
+        // A pin change holds no text, so none of the text gates below apply.
+        if let pin = MyRAMSyncPayloadCoding.notePin(in: change) {
+            guard let note = fetchNote(withID: pin.id) else {
+                return (MyRAMSyncApplyResult(), .deferredMissingDependency)
+            }
+            let didChange = note.adoptPin(pin.pinState)
+            return (
+                MyRAMSyncApplyResult(didChangeNotePin: didChange),
+                didChange ? .applied : .alreadySatisfiedOrSuperseded
+            )
+        }
+
         // A transfer receipt is saved before its external marker baselines.
         // Ordinary history must not resurrect a removed pin (or otherwise
         // mutate this note) in that durable, restart-recoverable interval.
@@ -498,6 +512,9 @@ final class MyRAMSyncChangeApplier {
             content: payload.content
         )
         let isNewNote = existingNote == nil
+        // A recorded pin change is ordered by its own revision. Older or
+        // conflicting text in the same change must not discard it.
+        var didChangePin = existingNote?.adoptPin(payload.pinState) ?? false
         if existingNote == nil {
             note.id = payload.id
             let prepared = try NoteSequenceStateBootstrapPersistence.prepareInitialState(
@@ -510,13 +527,16 @@ final class MyRAMSyncChangeApplier {
                 in: context
             )
         } else if note.modifiedAt > payload.modifiedAt {
-            return MyRAMSyncApplyResult()
+            return MyRAMSyncApplyResult(didChangeNotePin: didChangePin)
         }
 
         if !isNewNote,
            shouldFreezeIncomingNotePayload(note: note, payload: payload, originDeviceID: change.originDeviceID) {
             preserveIncomingNoteTextConflictsIfNeeded(note: note, payload: payload, originDeviceID: change.originDeviceID)
-            return MyRAMSyncApplyResult(shouldRefreshActiveNote: activeNoteID == payload.id)
+            return MyRAMSyncApplyResult(
+                shouldRefreshActiveNote: activeNoteID == payload.id,
+                didChangeNotePin: didChangePin
+            )
         }
 
         try applyTextPayload(
@@ -525,12 +545,15 @@ final class MyRAMSyncChangeApplier {
             isNewEntity: existingNote == nil,
             originDeviceID: change.originDeviceID
         )
-        note.isPinned = payload.isPinned
+        didChangePin = note.replacePin(with: note.pinState.accepting(payload.pinState)) || didChangePin
         note.createdAt = payload.createdAt
         note.modifiedAt = isNewNote ? payload.modifiedAt : max(note.modifiedAt, payload.modifiedAt)
         note.deletedAt = payload.deletedAt
         note.folder = payload.folderID.flatMap(fetchFolder(withID:))
-        return MyRAMSyncApplyResult(shouldRefreshActiveNote: activeNoteID == payload.id)
+        return MyRAMSyncApplyResult(
+            shouldRefreshActiveNote: activeNoteID == payload.id,
+            didChangeNotePin: didChangePin
+        )
     }
 
     private func applyIncomingFolderChange(_ change: SyncChange, currentFolderID: UUID?) -> UUID? {

@@ -2296,6 +2296,169 @@ final class MacLegacyOutboundOwnerTests: XCTestCase {
         XCTAssertTrue(try new.mainContext.fetch(FetchDescriptor<MacLegacyOutboundJournalRecord>()).isEmpty)
         XCTAssertTrue(try new.mainContext.fetch(FetchDescriptor<IncorporatedPinnedTextTransfer>()).isEmpty)
     }
+
+    func testRAM27NotePinIsSavedWithItsPendingChangeAndSurvivesRestart() throws {
+        try withFixture { container, conflicts, directory in
+            let context = container.mainContext
+            let note = try insertNote(context)
+            let noteID = note.id
+            let modifiedAt = note.modifiedAt
+            let owner = MacLegacyOutboundOwner(context: context, conflictStore: conflicts, deviceID: "mac")
+            XCTAssertTrue(try owner.setNotePinned(noteID: noteID, true))
+            XCTAssertFalse(try owner.setNotePinned(noteID: noteID, true))
+            XCTAssertEqual(note.modifiedAt, modifiedAt, "A pin is not an edit to the note")
+            XCTAssertEqual(note.content, "Unchanged body 🌱\nsecond line")
+
+            let reopened = try openContainer(directory)
+            let restored = try XCTUnwrap(reopened.mainContext.fetch(FetchDescriptor<Note>()).first)
+            let restarted = MacLegacyOutboundOwner(context: reopened.mainContext,
+                conflictStore: makeConflictStore(directory), deviceID: "mac")
+            let first = try XCTUnwrap(restarted.pendingNotePinChanges().first)
+            XCTAssertEqual(restored.pinState, NotePinState(isPinned: true, revision: .init(counter: 1, deviceID: "mac")))
+            XCTAssertEqual(MyRAMSyncPayloadCoding.notePin(in: first)?.pinState, restored.pinState)
+            XCTAssertEqual(first.targetID, noteID)
+            XCTAssertNil(try? MyRAMSyncPayloadCoding.decodeNote(from: first.payload), "No note text may travel with a pin")
+
+            // Only the latest pin waits; an acknowledgement of the replaced one changes nothing.
+            XCTAssertTrue(try restarted.setNotePinned(noteID: noteID, false))
+            XCTAssertEqual(try restarted.pendingCount(), 1)
+            XCTAssertEqual(try restarted.acknowledge([first.id]), 0)
+            let second = try XCTUnwrap(restarted.pendingNotePinChanges().first)
+            XCTAssertEqual(MyRAMSyncPayloadCoding.notePin(in: second)?.pinState,
+                           NotePinState(isPinned: false, revision: .init(counter: 2, deviceID: "mac")))
+            XCTAssertEqual(try restarted.acknowledge([second.id]), 1)
+            XCTAssertEqual(try restarted.pendingCount(), 0)
+        }
+    }
+
+    func testRAM27FailedNotePinSaveKeepsPreviousPinAndSendsNothing() throws {
+        try withFixture { container, conflicts, _ in
+            let context = container.mainContext
+            let note = try insertNote(context)
+            var fails = false
+            let owner = MacLegacyOutboundOwner(context: context, conflictStore: conflicts, deviceID: "mac",
+                performSave: { if fails { throw Injected.failure }; try context.save() })
+            fails = true
+            XCTAssertThrowsError(try owner.setNotePinned(noteID: note.id, true))
+            XCTAssertEqual(note.pinState, NotePinState(isPinned: false, revision: nil))
+            XCTAssertEqual(try owner.pendingCount(), 0)
+            fails = false
+            XCTAssertTrue(try owner.setNotePinned(noteID: note.id, true))
+            let pinned = note.pinState
+            let pending = try owner.pendingNotePinChanges()
+            fails = true
+            XCTAssertThrowsError(try owner.setNotePinned(noteID: note.id, false))
+            XCTAssertThrowsError(try owner.acknowledge(Set(pending.map(\.id))))
+            XCTAssertEqual(note.pinState, pinned)
+            XCTAssertEqual(try owner.pendingNotePinChanges(), pending)
+            let stored = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<Note>()).first)
+            XCTAssertEqual(stored.pinState, pinned)
+        }
+    }
+
+    func testRAM27NotePinAndPinnedTextWaitIndependently() throws {
+        try withFixture { container, conflicts, _ in
+            let note = try insertNote(container.mainContext)
+            let owner = MacLegacyOutboundOwner(context: container.mainContext, conflictStore: conflicts, deviceID: "mac")
+            XCTAssertTrue(try owner.setNotePinned(noteID: note.id, true))
+            XCTAssertTrue(try owner.mutate(noteID: note.id, .add("Selected words")))
+            let markers = try owner.prepareDispatch(noteID: note.id)
+            XCTAssertEqual(markers.map(\.entityType), [.marker])
+            XCTAssertEqual(try owner.acknowledge(Set(markers.map(\.id))), 1)
+            XCTAssertEqual(try owner.pendingNotePinChanges().count, 1)
+            XCTAssertTrue(try owner.pendingNoteIDs().isEmpty)
+        }
+    }
+
+    func testRAM27StoreFromBeforePinRevisionsKeepsItsPins() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try autoreleasepool {
+            let schema = Schema(PrePinRevisionSchema.models)
+            let old = try ModelContainer(for: schema, configurations: ModelConfiguration("MYR226", schema: schema,
+                url: directory.appendingPathComponent("store.sqlite"), cloudKitDatabase: .none))
+            old.mainContext.insert(PrePinRevisionSchema.Note(title: "Pinned before", isPinned: true))
+            old.mainContext.insert(PrePinRevisionSchema.Note(title: "Never pinned", isPinned: false))
+            old.mainContext.insert(PrePinRevisionSchema.MacLegacyOutboundJournalRecord())
+            try old.mainContext.save()
+        }
+        let container = try openContainer(directory)
+        let context = container.mainContext
+        let notes = try MacNotePersistenceAdapter(context: context).loadNotes()
+        XCTAssertEqual(notes.map(\.title), ["Pinned before", "Never pinned"])
+        XCTAssertEqual(notes.map(\.pinState), [.init(isPinned: true, revision: nil), .init(isPinned: false, revision: nil)])
+        let owner = MacLegacyOutboundOwner(context: context, conflictStore: makeConflictStore(directory), deviceID: "mac")
+        XCTAssertEqual(try owner.pendingCount(), 0)
+        XCTAssertTrue(try owner.setNotePinned(noteID: notes[0].id, false))
+        XCTAssertEqual(notes[0].pinState, .init(isPinned: false, revision: .init(counter: 1, deviceID: "mac")))
+    }
+}
+
+/// The stored shape of notes and the outbound journal in version 1.0.3 (4).
+enum PrePinRevisionSchema {
+    static let models: [any PersistentModel.Type] = [
+        Folder.self, Note.self, NotePhotoAttachment.self, PinnedThought.self, MacLegacyOutboundJournalRecord.self
+    ]
+
+    @Model final class Folder {
+        @Attribute(.unique) var id: UUID = UUID()
+        var name: String = ""
+        var createdAt: Date = Date()
+        var modifiedAt: Date = Date()
+        var parentFolder: Folder?
+        @Relationship(deleteRule: .cascade, inverse: \Folder.parentFolder) var childFolders: [Folder] = []
+        @Relationship(deleteRule: .cascade, inverse: \Note.folder) var notes: [Note] = []
+        init() {}
+    }
+
+    @Model final class Note {
+        @Attribute(.unique) var id: UUID = UUID()
+        var title: String
+        var content: String
+        @Attribute(.externalStorage) var richTextContentData: Data?
+        var isPinned: Bool?
+        var createdAt: Date
+        var modifiedAt: Date
+        var deletedAt: Date?
+        var requiresAtomicPinnedTextBootstrap: Bool?
+        var folder: Folder?
+        @Relationship(deleteRule: .cascade, inverse: \NotePhotoAttachment.note) var photoAttachments: [NotePhotoAttachment] = []
+        @Relationship(deleteRule: .cascade, inverse: \PinnedThought.note) var pinnedThoughts: [PinnedThought] = []
+        init(title: String, isPinned: Bool) {
+            self.title = title
+            self.content = "Body"
+            self.isPinned = isPinned
+            self.createdAt = .now
+            self.modifiedAt = .now
+        }
+    }
+
+    @Model final class PinnedThought {
+        @Attribute(.unique) var id: UUID = UUID()
+        var text: String = ""
+        var order: Int = 0
+        var isCollapsed: Bool = false
+        var createdAt: Date = Date()
+        var modifiedAt: Date = Date()
+        var note: Note?
+        var formattingData: Data?
+        init() {}
+    }
+
+    @Model final class NotePhotoAttachment {
+        @Attribute(.unique) var id: UUID = UUID()
+        @Attribute(.externalStorage) var imageData: Data = Data()
+        var createdAt: Date = Date()
+        var note: Note?
+        init() {}
+    }
+
+    @Model final class MacLegacyOutboundJournalRecord {
+        @Attribute(.unique) var key: String = "mac-legacy-marker-outbound-v1"
+        var encodedGroups: Data = Data("[]".utf8)
+        init() {}
+    }
 }
 
 private actor AtomicTransferReserver: SyncOperationIDReserving {

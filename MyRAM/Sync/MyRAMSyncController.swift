@@ -1370,7 +1370,7 @@ final class MyRAMSyncController: NSObject, ObservableObject {
             guard !withheld.isEmpty else { return true }
             switch change.entityType {
             case .item:
-                guard let noteID = UUID(uuidString: change.entityID) else { return false }
+                guard let noteID = change.targetID else { return false }
                 return !withheld.contains(noteID)
             case .marker:
                 guard let payload = try? MyRAMSyncPayloadCoding.decodePinnedThought(from: change.payload),
