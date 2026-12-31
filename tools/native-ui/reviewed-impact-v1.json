@@ -182,7 +182,7 @@
         {
           "path": "MyRAM/Mac/Sync/MacLegacyOutboundOwner.swift",
           "before": "100644 blob b81b53a8a44f4ac59366654876814bdaa344419a",
-          "after": "100644 blob 717ed8283ec3bd496132df06210df9dd7aafb7dd",
+          "after": "100644 blob ab057ebeb045d36850a46f9ee061daa4f00fb30e",
           "reason": "Save a whole-note pin with its waiting change in the existing journal; pinned-text groups are unchanged."
         },
         {
@@ -202,6 +202,12 @@
           "before": "100644 blob 2107f1928da4d55dc9f754ba99ad1298093a8cbc",
           "after": "100644 blob c5871708fea218cab733d4286daa338045b4204a",
           "reason": "Add one optional column to the existing outbound journal record."
+        },
+        {
+          "path": "MyRAM/Sync/AnchoredSequence/NoteSequenceStateFullBodyIntegration.swift",
+          "before": "100644 blob e7703089ad6af91b660a44c7c74eba10e1c1d9aa",
+          "after": "100644 blob 9267f5d4934d81e137ae9e5be965dcded3923942",
+          "reason": "Permanently deleting a note also removes its waiting pin; text and structural state handling are unchanged."
         },
         {
           "path": "MyRAM/Sync/Batch/MultipeerSyncMessageEnvelope.swift",
@@ -230,8 +236,8 @@
         {
           "path": "MyRAM/Sync/MyRAMSyncController.swift",
           "before": "100644 blob c7ff410f9c109cef126bfabbd2e704c0a517b2f0",
-          "after": "100644 blob 075963fa2fa9c96fa5621b4e3bd8c02a466b4c1f",
-          "reason": "Map a pin change to its note when choosing what may be sent."
+          "after": "100644 blob f2183b3ef217c9165e4626a779cd5385ef23c089",
+          "reason": "Send waiting note pins from the existing journal after the queue, and clear them when acknowledged; text and batch delivery are unchanged."
         },
         {
           "path": "MyRAM/Sync/MyRAMSyncModels.swift",
@@ -240,22 +246,10 @@
           "reason": "Define the pin-only payload and the optional revision on note payloads."
         },
         {
-          "path": "MyRAM/Sync/Recovery/PendingSyncRecoveryCoordinator.swift",
-          "before": "100644 blob 8398f3f60d7c640bf429fded7f5a5df0463e8174",
-          "after": "100644 blob 23a4316f5cdd232da0b59dbdb97ee320cf2408c2",
-          "reason": "Map a pending pin change to its note."
-        },
-        {
-          "path": "MyRAM/Sync/Recovery/SyncRecoveryStateBuilder.swift",
-          "before": "100644 blob fc4020d0452b780e7f8fdf15e98acfdb2d0b7b36",
-          "after": "100644 blob 06face87cc31043d8d85c2f867ab6c824dbde952",
-          "reason": "Map a pending pin change to its note."
-        },
-        {
           "path": "MyRAM/ViewModels/NotesViewModel.swift",
           "before": "100644 blob 23d823976661434c32e58d2621e5399ebab809c3",
-          "after": "100644 blob 99dfa808797df5444ad0dfa59aa0b35c2d4955b4",
-          "reason": "iPhone and iPad pinning records a pin-only change and no longer edits the note date; editor binding, text and save paths are unchanged."
+          "after": "100644 blob c69016950b4fb065e7d66a400b732ee75b901dd1",
+          "reason": "iPhone and iPad pinning saves through the existing journal and no longer edits the note date; editor binding, text and save paths are unchanged."
         },
         {
           "path": "MyRAMMacTests/MacLegacyOutboundOwnerTests.swift",
@@ -282,15 +276,15 @@
           "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision."
         },
         {
-          "path": "MyRAMTests/MyRAMTests.swift",
-          "before": "100644 blob b7afb35e9da528998412e1381b732510961c67c7",
-          "after": "100644 blob 76ca2f95d03e7acbd17ab12ecc7e10aebd28cefe",
-          "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision."
+          "path": "MyRAMTests/MyRAMSyncControllerTests.swift",
+          "before": "100644 blob 489bd824ab90646f5562e44e446bf8e6f2c32490",
+          "after": "100644 blob 41dd69af21b74fe7ccd664ccc0ff2dda8b6d636a",
+          "reason": "Tests only: a phone pin through paused sync, recovery, delivery and acknowledgement."
         },
         {
-          "path": "MyRAMTests/PendingSyncRecoveryTests.swift",
-          "before": "100644 blob 67c8935a5b0aace9b134b5fb3af2336ebe24564a",
-          "after": "100644 blob fa7bf192030220d68f6f10138f47539435acf422",
+          "path": "MyRAMTests/MyRAMTests.swift",
+          "before": "100644 blob b7afb35e9da528998412e1381b732510961c67c7",
+          "after": "100644 blob 5159dadaef3448b80925dd1189348c08572574ba",
           "reason": "Tests only: note pin order, saving, sync and recovery, or setup adjusted for the pin revision."
         },
         {
