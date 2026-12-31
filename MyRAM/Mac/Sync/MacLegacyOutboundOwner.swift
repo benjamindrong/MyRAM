@@ -194,7 +194,7 @@ final class MacLegacyOutboundOwner {
 
     /// Drops the waiting pin of a note that is being removed for good. The
     /// caller's save removes both together.
-    static func stageNotePinRetirement(noteID: UUID, in context: ModelContext) throws {
+    nonisolated static func stageNotePinRetirement(noteID: UUID, in context: ModelContext) throws {
         for record in try context.fetch(FetchDescriptor<MacLegacyOutboundJournalRecord>()) {
             let pins = try decodeNotePins(from: record)
             let kept = pins.filter { $0.targetID != noteID }
@@ -941,7 +941,7 @@ final class MacLegacyOutboundOwner {
         return (record, groups)
     }
 
-    private static func decodeNotePins(from record: MacLegacyOutboundJournalRecord?) throws -> [SyncChange] {
+    nonisolated private static func decodeNotePins(from record: MacLegacyOutboundJournalRecord?) throws -> [SyncChange] {
         guard let encoded = record?.encodedNotePins else { return [] }
         let changes = try JSONDecoder().decode([SyncChange].self, from: encoded)
         guard changes.allSatisfy({ MyRAMSyncPayloadCoding.notePin(in: $0) != nil }),
