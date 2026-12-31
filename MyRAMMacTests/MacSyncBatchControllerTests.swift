@@ -4106,7 +4106,7 @@ final class MacSyncBatchControllerTests: XCTestCase {
             contentsOf: repository.appendingPathComponent("MyRAM/Mac/MyRAMMacRootView.swift"),
             encoding: .utf8
         )
-        let noteListStart = try XCTUnwrap(source.range(of: "private struct MacNoteListView: View"))
+        let noteListStart = try XCTUnwrap(source.range(of: "struct MacNoteListView: View"))
         let statusStart = try XCTUnwrap(source.range(of: "private struct MacSyncStatusView: View"))
         let noteList = source[noteListStart.lowerBound..<statusStart.lowerBound]
         let syncPanel = try XCTUnwrap(noteList.range(of: "MacSyncStatusView(syncController: syncController)"))
